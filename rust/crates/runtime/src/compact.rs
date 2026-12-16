@@ -108,10 +108,18 @@ pub fn compact_session(session: &Session, config: CompactionConfig) -> Compactio
         .first()
         .and_then(extract_existing_compacted_summary);
     let compacted_prefix_len = usize::from(existing_summary.is_some());
-    let raw_keep_from = session
-        .messages
-        .len()
-        .saturating_sub(config.preserve_recent_messages);
+    // When preserve_recent_messages is 0, the caller wants maximum compaction
+    // (no recent messages preserved). Without this guard, saturating_sub(0)
+    // returns messages.len(), which later indexes past the end of the array
+    // at session.messages[k] because keep_from == messages.len() is out of bounds.
+    let raw_keep_from = if config.preserve_recent_messages == 0 {
+        session.messages.len()
+    } else {
+        session
+            .messages
+            .len()
+            .saturating_sub(config.preserve_recent_messages)
+    };
     // Ensure we do not split a tool-use / tool-result pair at the compaction
     // boundary. If the first preserved message is a user message whose first
     // block is a ToolResult, the assistant message with the matching ToolUse
@@ -128,7 +136,7 @@ pub fn compact_session(session: &Session, config: CompactionConfig) -> Compactio
         // is NOT an assistant message that contains a ToolUse block (i.e. the
         // pair is actually broken at the boundary).
         loop {
-            if k == 0 || k <= compacted_prefix_len {
+            if k == 0 || k <= compacted_prefix_len || k >= session.messages.len() {
                 break;
             }
             let first_preserved = &session.messages[k];
@@ -291,12 +299,14 @@ fn merge_compact_summaries(existing_summary: Option<&str>, new_summary: &str) ->
 
     let mut lines = vec!["<summary>".to_string(), "Conversation summary:".to_string()];
 
+    // Flatten prior highlights directly — do NOT re-nest them under
+    // "- Previously compacted context:" or the nesting compounds with each
+    // compaction cycle, inflating the summary by ~depth * overhead per turn.
     if !previous_highlights.is_empty() {
-        lines.push("- Previously compacted context:".to_string());
         lines.extend(
             previous_highlights
                 .into_iter()
-                .map(|line| format!("  {line}")),
+                .map(|line| format!("- {line}")),
         );
     }
 
@@ -424,9 +434,12 @@ fn extract_file_candidates(content: &str) -> Vec<String> {
     content
         .split_whitespace()
         .filter_map(|token| {
-            let candidate = token.trim_matches(|char: char| {
-                matches!(char, ',' | '.' | ':' | ';' | ')' | '(' | '"' | '\'' | '`')
-            });
+            // Only trim `.` at the end (sentence punctuation): a leading `.`
+            // belongs to `./src/x.rs` or `../x.rs`, and stripping it turned
+            // those relative paths into absolute-looking `/src/x.rs`.
+            let candidate = token
+                .trim_start_matches(['(', '"', '\'', '`'])
+                .trim_end_matches([',', '.', ':', ';', ')', '"', '\'', '`']);
             if candidate.contains('/') && has_interesting_extension(candidate) {
                 Some(candidate.to_string())
             } else {
@@ -474,8 +487,15 @@ fn extract_tag_block(content: &str, tag: &str) -> Option<String> {
 fn strip_tag_block(content: &str, tag: &str) -> String {
     let start = format!("<{tag}>");
     let end = format!("</{tag}>");
-    if let (Some(start_index), Some(end_index_rel)) = (content.find(&start), content.find(&end)) {
-        let end_index = end_index_rel + end.len();
+    // Look for the closing tag only after the opening one: a stray closing tag
+    // earlier in the text used to be paired with it, keeping the block and
+    // repeating the text in between.
+    let Some(start_index) = content.find(&start) else {
+        return content.to_string();
+    };
+    let after_start = start_index + start.len();
+    if let Some(end_index_rel) = content[after_start..].find(&end) {
+        let end_index = after_start + end_index_rel + end.len();
         let mut stripped = String::new();
         stripped.push_str(&content[..start_index]);
         stripped.push_str(&content[end_index..]);
@@ -678,7 +698,9 @@ mod tests {
         second_session.messages = follow_up_messages;
         let second = compact_session(&second_session, config);
 
-        assert!(second
+        // "Previously compacted context:" header is intentionally flattened
+        // (no re-nesting) to avoid summary inflation on repeated compaction.
+        assert!(!second
             .formatted_summary
             .contains("Previously compacted context:"));
         assert!(second
@@ -693,7 +715,7 @@ mod tests {
         assert!(matches!(
             &second.compacted_session.messages[0].blocks[0],
             ContentBlock::Text { text }
-                if text.contains("Previously compacted context:")
+                if !text.contains("Previously compacted context:")
                     && text.contains("Newly compacted context:")
         ));
         assert!(matches!(
@@ -745,6 +767,21 @@ mod tests {
         )]);
         assert!(files.contains(&"rust/crates/runtime/src/compact.rs".to_string()));
         assert!(files.contains(&"rust/crates/rusty-claude-cli/src/main.rs".to_string()));
+    }
+
+    #[test]
+    fn key_files_keep_relative_path_prefixes() {
+        let files = collect_key_files(&[ConversationMessage::user_text(
+            "Edit ./src/lib.rs, then (../shared/util.ts) and `docs/guide.md`.",
+        )]);
+        assert_eq!(
+            files,
+            vec![
+                "../shared/util.ts".to_string(),
+                "./src/lib.rs".to_string(),
+                "docs/guide.md".to_string(),
+            ]
+        );
     }
 
     /// Regression: compaction must not split an assistant(ToolUse) /
@@ -814,7 +851,7 @@ mod tests {
                     "message[{}] is a ToolResult but message[{}] has no ToolUse: {:?}",
                     i,
                     i - 1,
-                    &messages[i - 1].blocks
+                    messages[i - 1].blocks
                 );
             }
         }
@@ -830,5 +867,17 @@ mod tests {
         ]);
         assert_eq!(pending.len(), 1);
         assert!(pending[0].contains("Next: update tests"));
+    }
+
+    #[test]
+    fn format_compact_summary_ignores_closing_tag_before_analysis_block() {
+        let summary = "Note: the tag </analysis> came up earlier.\n<analysis>scratch notes</analysis>\n<summary>Kept work</summary>";
+
+        let formatted = format_compact_summary(summary);
+
+        assert_eq!(
+            formatted,
+            "Note: the tag </analysis> came up earlier.\n\nSummary:\nKept work"
+        );
     }
 }

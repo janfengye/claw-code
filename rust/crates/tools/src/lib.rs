@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use aspect_macros::aspect;
+use aspect_std::LoggingAspect;
+
 use api::{
     max_tokens_for_model, model_family_identity_for, resolve_model_alias, ApiError,
     ContentBlockDelta, InputContentBlock, InputMessage, MessageRequest, MessageResponse,
@@ -17,7 +20,7 @@ use runtime::{
     lsp_client::LspRegistry,
     mcp_tool_bridge::McpToolRegistry,
     permission_enforcer::{EnforcementResult, PermissionEnforcer},
-    read_file_in_workspace,
+    read_file_in_workspace_with_selector,
     summary_compression::compress_summary_text,
     task_registry::TaskRegistry,
     team_cron_registry::{CronRegistry, TeamRegistry},
@@ -25,7 +28,7 @@ use runtime::{
     write_file_in_workspace, ApiClient, ApiRequest, AssistantEvent, BashCommandInput,
     BashCommandOutput, BranchFreshness, ConfigLoader, ContentBlock, ConversationMessage,
     ConversationRuntime, GrepSearchInput, LaneCommitProvenance, LaneEvent, LaneEventBlocker,
-    LaneEventName, LaneEventStatus, LaneFailureClass, McpDegradedReport, MessageRole,
+    LaneEventName, LaneEventStatus, LaneFailureClass, McpDegradedReport, MemoryStore, MessageRole,
     PermissionMode, PermissionPolicy, PromptCacheEvent, ProviderFallbackConfig, RuntimeError,
     Session, TaskPacket, ToolError, ToolExecutor,
 };
@@ -198,30 +201,20 @@ impl GlobalToolRegistry {
             return Ok(None);
         }
 
-        let builtin_specs = mvp_tool_specs();
-        let canonical_names = builtin_specs
-            .iter()
-            .map(|spec| spec.name.to_string())
-            .chain(
-                self.plugin_tools
-                    .iter()
-                    .map(|tool| tool.definition().name.clone()),
-            )
-            .chain(self.runtime_tools.iter().map(|tool| tool.name.clone()))
-            .collect::<Vec<_>>();
-        let mut name_map = canonical_names
-            .iter()
-            .map(|name| (normalize_tool_name(name), name.clone()))
-            .collect::<BTreeMap<_, _>>();
+        let actual_names = self.actual_tool_names();
+        let canonical_names = self.canonical_allowed_tool_names();
+        let canonical_name_set = canonical_names.iter().cloned().collect::<BTreeSet<_>>();
+        let mut name_map = BTreeMap::new();
+        for actual in &actual_names {
+            let canonical = canonical_allowed_tool_name(actual);
+            name_map.insert(allowed_tool_lookup_key(actual), canonical.clone());
+            name_map.insert(allowed_tool_lookup_key(&canonical), canonical);
+        }
 
-        for (alias, canonical) in [
-            ("read", "read_file"),
-            ("write", "write_file"),
-            ("edit", "edit_file"),
-            ("glob", "glob_search"),
-            ("grep", "grep_search"),
-        ] {
-            name_map.insert(alias.to_string(), canonical.to_string());
+        for (alias, canonical) in self.allowed_tool_aliases() {
+            if canonical_name_set.contains(&canonical) {
+                name_map.insert(allowed_tool_lookup_key(&alias), canonical);
+            }
         }
 
         let mut allowed = BTreeSet::new();
@@ -230,11 +223,11 @@ impl GlobalToolRegistry {
                 .split(|ch: char| ch == ',' || ch.is_whitespace())
                 .filter(|token| !token.is_empty())
             {
-                let normalized = normalize_tool_name(token);
-                let canonical = name_map.get(&normalized).ok_or_else(|| {
+                let canonical = name_map.get(&allowed_tool_lookup_key(token)).ok_or_else(|| {
                     format!(
-                        "unsupported tool in --allowedTools: {token} (expected one of: {})",
-                        canonical_names.join(", ")
+                        "invalid_tool_name: unsupported tool in --allowedTools: {token}\nAvailable: {}\nAliases: {}\nHint: Use canonical snake_case tool names from Available or aliases from Aliases.",
+                        canonical_names.join(", "),
+                        format_allowed_tool_aliases(&self.allowed_tool_aliases())
                     )
                 })?;
                 allowed.insert(canonical.clone());
@@ -255,7 +248,10 @@ impl GlobalToolRegistry {
     pub fn definitions(&self, allowed_tools: Option<&BTreeSet<String>>) -> Vec<ToolDefinition> {
         let builtin = mvp_tool_specs()
             .into_iter()
-            .filter(|spec| allowed_tools.is_none_or(|allowed| allowed.contains(spec.name)))
+            .filter(|spec| {
+                allowed_tools
+                    .is_none_or(|allowed| allowed.contains(&canonical_allowed_tool_name(spec.name)))
+            })
             .map(|spec| ToolDefinition {
                 name: spec.name.to_string(),
                 description: Some(spec.description.to_string()),
@@ -264,7 +260,11 @@ impl GlobalToolRegistry {
         let runtime = self
             .runtime_tools
             .iter()
-            .filter(|tool| allowed_tools.is_none_or(|allowed| allowed.contains(tool.name.as_str())))
+            .filter(|tool| {
+                allowed_tools.is_none_or(|allowed| {
+                    allowed.contains(&canonical_allowed_tool_name(&tool.name))
+                })
+            })
             .map(|tool| ToolDefinition {
                 name: tool.name.clone(),
                 description: tool.description.clone(),
@@ -274,8 +274,11 @@ impl GlobalToolRegistry {
             .plugin_tools
             .iter()
             .filter(|tool| {
-                allowed_tools
-                    .is_none_or(|allowed| allowed.contains(tool.definition().name.as_str()))
+                allowed_tools.is_none_or(|allowed| {
+                    allowed.contains(&canonical_allowed_tool_name(
+                        tool.definition().name.as_str(),
+                    ))
+                })
             })
             .map(|tool| ToolDefinition {
                 name: tool.definition().name.clone(),
@@ -291,19 +294,29 @@ impl GlobalToolRegistry {
     ) -> Result<Vec<(String, PermissionMode)>, String> {
         let builtin = mvp_tool_specs()
             .into_iter()
-            .filter(|spec| allowed_tools.is_none_or(|allowed| allowed.contains(spec.name)))
+            .filter(|spec| {
+                allowed_tools
+                    .is_none_or(|allowed| allowed.contains(&canonical_allowed_tool_name(spec.name)))
+            })
             .map(|spec| (spec.name.to_string(), spec.required_permission));
         let runtime = self
             .runtime_tools
             .iter()
-            .filter(|tool| allowed_tools.is_none_or(|allowed| allowed.contains(tool.name.as_str())))
+            .filter(|tool| {
+                allowed_tools.is_none_or(|allowed| {
+                    allowed.contains(&canonical_allowed_tool_name(&tool.name))
+                })
+            })
             .map(|tool| (tool.name.clone(), tool.required_permission));
         let plugin = self
             .plugin_tools
             .iter()
             .filter(|tool| {
-                allowed_tools
-                    .is_none_or(|allowed| allowed.contains(tool.definition().name.as_str()))
+                allowed_tools.is_none_or(|allowed| {
+                    allowed.contains(&canonical_allowed_tool_name(
+                        tool.definition().name.as_str(),
+                    ))
+                })
             })
             .map(|tool| {
                 permission_mode_from_plugin(tool.required_permission())
@@ -313,6 +326,52 @@ impl GlobalToolRegistry {
         Ok(builtin.chain(runtime).chain(plugin).collect())
     }
 
+    #[must_use]
+    pub fn actual_tool_names(&self) -> Vec<String> {
+        mvp_tool_specs()
+            .iter()
+            .map(|spec| spec.name.to_string())
+            .chain(
+                self.plugin_tools
+                    .iter()
+                    .map(|tool| tool.definition().name.clone()),
+            )
+            .chain(self.runtime_tools.iter().map(|tool| tool.name.clone()))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn canonical_allowed_tool_names(&self) -> Vec<String> {
+        self.actual_tool_names()
+            .into_iter()
+            .map(|name| canonical_allowed_tool_name(&name))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    #[must_use]
+    pub fn allowed_tool_aliases(&self) -> BTreeMap<String, String> {
+        let mut aliases = BTreeMap::from([
+            ("read".to_string(), "read_file".to_string()),
+            ("Read".to_string(), "read_file".to_string()),
+            ("write".to_string(), "write_file".to_string()),
+            ("Write".to_string(), "write_file".to_string()),
+            ("edit".to_string(), "edit_file".to_string()),
+            ("Edit".to_string(), "edit_file".to_string()),
+            ("glob".to_string(), "glob_search".to_string()),
+            ("Glob".to_string(), "glob_search".to_string()),
+            ("grep".to_string(), "grep_search".to_string()),
+            ("Grep".to_string(), "grep_search".to_string()),
+        ]);
+        for actual in self.actual_tool_names() {
+            let canonical = canonical_allowed_tool_name(&actual);
+            if actual != canonical {
+                aliases.insert(actual, canonical);
+            }
+        }
+        aliases
+    }
     #[must_use]
     pub fn has_runtime_tool(&self, name: &str) -> bool {
         self.runtime_tools.iter().any(|tool| tool.name == name)
@@ -375,8 +434,40 @@ impl GlobalToolRegistry {
     }
 }
 
-fn normalize_tool_name(value: &str) -> String {
-    value.trim().replace('-', "_").to_ascii_lowercase()
+pub fn canonical_allowed_tool_name(value: &str) -> String {
+    let trimmed = value.trim().replace('-', "_");
+    let mut output = String::new();
+    let chars = trimmed.chars().collect::<Vec<_>>();
+    for (index, ch) in chars.iter().copied().enumerate() {
+        if ch == '_' || ch.is_whitespace() {
+            output.push('_');
+            continue;
+        }
+        let previous = index.checked_sub(1).and_then(|i| chars.get(i)).copied();
+        let next = chars.get(index + 1).copied();
+        if ch.is_ascii_uppercase()
+            && index > 0
+            && !output.ends_with('_')
+            && (previous.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+                || next.is_some_and(|n| n.is_ascii_lowercase()))
+        {
+            output.push('_');
+        }
+        output.push(ch.to_ascii_lowercase());
+    }
+    output.trim_matches('_').to_string()
+}
+
+fn allowed_tool_lookup_key(value: &str) -> String {
+    canonical_allowed_tool_name(value).replace('_', "")
+}
+
+fn format_allowed_tool_aliases(aliases: &BTreeMap<String, String>) -> String {
+    aliases
+        .iter()
+        .map(|(alias, canonical)| format!("{alias}={canonical}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn permission_mode_from_plugin(value: &str) -> Result<PermissionMode, String> {
@@ -415,13 +506,22 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_file",
-            description: "Read a text file from the workspace.",
+            description: "Read a text file from the workspace. Optional `selector` (1-indexed lines; overrides pagination and summary caps): `50` single line, `:50` line 50 onward, `50-200` inclusive range, `50+150` start plus count, `5-16,960-973` comma-separated ranges (only selected lines, once each in file order), `raw` for the full file, or `conflicts` for a summary of unresolved git merge conflicts. Ranges and modes also accept a leading colon. Without `selector`, start at `offset` (0-based, default 0) and read to the end unless capped by `limit`, `maxSummaryLines` or `maxSummaryBytes`.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "offset": { "type": "integer", "minimum": 0 },
-                    "limit": { "type": "integer", "minimum": 1 }
+                    "limit": { "type": "integer", "minimum": 1 },
+                    "maxSummaryBytes": {
+                        "type": "integer", "minimum": 1,
+                        "description": "Cap the returned page in UTF-8 bytes without splitting a character. Ignored with an explicit selector."
+                    },
+                    "maxSummaryLines": {
+                        "type": "integer", "minimum": 1,
+                        "description": "Cap lines after offset when no selector is provided. The smaller of this and limit wins."
+                    },
+                    "selector": { "type": "string" }
                 },
                 "required": ["path"],
                 "additionalProperties": false
@@ -444,52 +544,80 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "edit_file",
-            description: "Replace text in a workspace file.",
+            description: "Replace text in a workspace file. Supply old_text and new_text (or old_string and new_string).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "old_string": { "type": "string" },
                     "new_string": { "type": "string" },
-                    "replace_all": { "type": "boolean" }
+                    "old_text": { "type": "string" },
+                    "new_text": { "type": "string" },
+                    "replace_all": { "type": "boolean" },
+                    "all": { "type": "boolean", "description": "Replace every occurrence. Use instead of replace_all." }
                 },
-                "required": ["path", "old_string", "new_string"],
+                "required": ["path"],
                 "additionalProperties": false
             }),
             required_permission: PermissionMode::WorkspaceWrite,
         },
         ToolSpec {
             name: "glob_search",
-            description: "Find files by glob pattern.",
+            description: "Find files using either `pattern` or a nonempty array of glob patterns in `paths`. Set `hidden` to false to skip dotfiles and dot directories below the search root (default: true). Set `limit` to cap unique results (default: 1000).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string" },
-                    "path": { "type": "string" }
+                    "pattern": { "type": "string", "minLength": 1 },
+                    "paths": {
+                        "type": "array", "minItems": 1,
+                        "items": { "type": "string", "minLength": 1 }
+                    },
+                    "path": { "type": "string" },
+                    "hidden": { "type": "boolean" },
+                    "limit": { "type": "integer", "minimum": 1, "default": 1000 }
                 },
-                "required": ["pattern"],
                 "additionalProperties": false
             }),
             required_permission: PermissionMode::ReadOnly,
         },
         ToolSpec {
             name: "grep_search",
-            description: "Search file contents with a regex pattern.",
+            description: "Search file contents with a regex pattern. Set `i` or `-i` to true for case-insensitive matching.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "pattern": { "type": "string" },
                     "path": { "type": "string" },
+                    "paths": {
+                        "type": "array", "minItems": 1,
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Files or directories to search instead of path. Overlapping files are searched once."
+                    },
                     "glob": { "type": "string" },
+                    "glob_exclude": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Skip files matching any of these glob patterns."
+                    },
                     "output_mode": { "type": "string" },
                     "-B": { "type": "integer", "minimum": 0 },
                     "-A": { "type": "integer", "minimum": 0 },
                     "-C": { "type": "integer", "minimum": 0 },
-                    "context": { "type": "integer", "minimum": 0 },
+                    "context": {
+                        "type": "integer", "minimum": 0,
+                        "description": "Lines before and after each match in content mode. Defaults to 2 unless -A, -B or -C is set. Use 0 for matches only."
+                    },
                     "-n": { "type": "boolean" },
                     "-i": { "type": "boolean" },
+                    "i": { "type": "boolean" },
                     "type": { "type": "string" },
+                    "file_type": { "type": "string" },
                     "head_limit": { "type": "integer", "minimum": 1 },
+                    "limit": { "type": "integer", "minimum": 1 },
+                    "truncation": {
+                        "type": "string", "enum": ["head", "tail", "both"],
+                        "description": "Which end of the results to keep after offset when limited. Defaults to head. Both gives the extra result to the head for odd limits."
+                    },
                     "offset": { "type": "integer", "minimum": 0 },
                     "multiline": { "type": "boolean" }
                 },
@@ -511,7 +639,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                 "required": ["url", "prompt"],
                 "additionalProperties": false
             }),
-            required_permission: PermissionMode::ReadOnly,
+            required_permission: PermissionMode::DangerFullAccess,
         },
         ToolSpec {
             name: "WebSearch",
@@ -532,7 +660,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
                 "required": ["query"],
                 "additionalProperties": false
             }),
-            required_permission: PermissionMode::ReadOnly,
+            required_permission: PermissionMode::DangerFullAccess,
         },
         ToolSpec {
             name: "TodoWrite",
@@ -1077,6 +1205,33 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
             required_permission: PermissionMode::ReadOnly,
         },
         ToolSpec {
+            name: "MemoryRead",
+            description: "Read a file from the persistent memory store. The memory store lives outside the workspace (under ~/.claw/projects/<workspace-hash>/memory/) and is not subject to the workspace boundary. Use this to read memory entries or the MEMORY.md index.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Relative path within the memory directory (e.g. 'MEMORY.md' or 'user_role.md')." }
+                },
+                "required": ["file_path"],
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        ToolSpec {
+            name: "MemoryWrite",
+            description: "Write a file to the persistent memory store. The memory store lives outside the workspace (under ~/.claw/projects/<workspace-hash>/memory/) and is not subject to the workspace boundary. Use this to create or update memory entries and the MEMORY.md index. Parent directories are created automatically.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Relative path within the memory directory (e.g. 'MEMORY.md' or 'feedback_style.md')." },
+                    "content": { "type": "string", "description": "Full file content to write." }
+                },
+                "required": ["file_path", "content"],
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::WorkspaceWrite,
+        },
+        ToolSpec {
             name: "LSP",
             description: "Query Language Server Protocol for code intelligence (symbols, references, diagnostics).",
             input_schema: json!({
@@ -1176,6 +1331,81 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
             }),
             required_permission: PermissionMode::DangerFullAccess,
         },
+        ToolSpec {
+            name: "GitStatus",
+            description: "Show the working tree status (branch, staged, unstaged, untracked). Equivalent to 'git status --short --branch'. Use this instead of running git status via bash to get structured, parseable output.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "short": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        ToolSpec {
+            name: "GitDiff",
+            description: "Show changes between commits, the index, and the working tree. Supports staged changes ('git diff --cached'), specific paths, commit ranges, and comparing two commits. Use this instead of running git diff via bash to get structured output.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "staged": { "type": "boolean" },
+                    "commit": { "type": "string" },
+                    "commit2": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        ToolSpec {
+            name: "GitLog",
+            description: "Show commit history. Supports limiting count, filtering by author/date/path, and oneline format. Defaults to the last 20 commits. Use this instead of running git log via bash to get structured output.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "count": { "type": "integer", "minimum": 1 },
+                    "oneline": { "type": "boolean" },
+                    "author": { "type": "string" },
+                    "since": { "type": "string" },
+                    "until": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        ToolSpec {
+            name: "GitShow",
+            description: "Show a commit, tag, or tree object. Use format to control output: patch (default) shows the full diff, stat shows a diffstat summary, and metadata shows commit info without the diff. Supports showing a specific file at a commit (commit:path) for patch/stat output. Use this instead of running git show via bash to get structured output.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "commit": { "type": "string" },
+                    "path": { "type": "string" },
+                    "stat": { "type": "boolean" },
+                    "format": { "type": "string", "enum": ["patch", "stat", "metadata"] },
+                },
+                "required": ["commit"],
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::ReadOnly,
+        },
+        ToolSpec {
+            name: "GitBlame",
+            description: "Show what revision and author last modified each line of a file. Supports line range filtering (start_line, end_line). Use this instead of running git blame via bash to get structured output.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "start_line": { "type": "integer", "minimum": 1 },
+                    "end_line": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            required_permission: PermissionMode::ReadOnly,
+        },
     ]
 }
 
@@ -1199,6 +1429,7 @@ pub fn execute_tool(name: &str, input: &Value) -> Result<String, String> {
 }
 
 #[allow(clippy::too_many_lines)]
+#[aspect(LoggingAspect::new().log_args().log_result())]
 fn execute_tool_with_enforcer(
     enforcer: Option<&PermissionEnforcer>,
     name: &str,
@@ -1232,9 +1463,10 @@ fn execute_tool_with_enforcer(
         }
         "glob_search" => {
             let glob_input: GlobSearchInputValue = from_value(input)?;
-            let required_mode = classify_glob_permission(&glob_input);
+            let patterns = glob_input.patterns()?;
+            let required_mode = classify_glob_permission(&glob_input, patterns);
             maybe_enforce_permission_check_with_mode(enforcer, name, input, required_mode)?;
-            run_glob_search(glob_input)
+            run_glob_search(&glob_input, patterns)
         }
         "grep_search" => {
             let grep_input: GrepSearchInput = from_value(input)?;
@@ -1242,8 +1474,26 @@ fn execute_tool_with_enforcer(
             maybe_enforce_permission_check_with_mode(enforcer, name, input, required_mode)?;
             run_grep_search(grep_input)
         }
-        "WebFetch" => from_value::<WebFetchInput>(input).and_then(run_web_fetch),
-        "WebSearch" => from_value::<WebSearchInput>(input).and_then(run_web_search),
+        "WebFetch" => {
+            let web_input = from_value::<WebFetchInput>(input)?;
+            maybe_enforce_permission_check_with_mode(
+                enforcer,
+                name,
+                input,
+                PermissionMode::DangerFullAccess,
+            )?;
+            run_web_fetch(web_input)
+        }
+        "WebSearch" => {
+            let web_input = from_value::<WebSearchInput>(input)?;
+            maybe_enforce_permission_check_with_mode(
+                enforcer,
+                name,
+                input,
+                PermissionMode::DangerFullAccess,
+            )?;
+            run_web_search(web_input)
+        }
         "TodoWrite" => from_value::<TodoWriteInput>(input).and_then(run_todo_write),
         "Skill" => from_value::<SkillInput>(input).and_then(run_skill),
         "Agent" => from_value::<AgentInput>(input).and_then(run_agent),
@@ -1294,6 +1544,8 @@ fn execute_tool_with_enforcer(
         "CronCreate" => from_value::<CronCreateInput>(input).and_then(run_cron_create),
         "CronDelete" => from_value::<CronDeleteInput>(input).and_then(run_cron_delete),
         "CronList" => run_cron_list(input.clone()),
+        "MemoryRead" => from_value::<MemoryReadInput>(input).and_then(run_memory_read),
+        "MemoryWrite" => from_value::<MemoryWriteInput>(input).and_then(run_memory_write),
         "LSP" => from_value::<LspInput>(input).and_then(run_lsp),
         "ListMcpResources" => {
             from_value::<McpResourceInput>(input).and_then(run_list_mcp_resources)
@@ -1305,6 +1557,11 @@ fn execute_tool_with_enforcer(
         "TestingPermission" => {
             from_value::<TestingPermissionInput>(input).and_then(run_testing_permission)
         }
+        "GitStatus" => from_value::<GitStatusInput>(input).and_then(run_git_status),
+        "GitDiff" => from_value::<GitDiffInput>(input).and_then(run_git_diff),
+        "GitLog" => from_value::<GitLogInput>(input).and_then(run_git_log),
+        "GitShow" => from_value::<GitShowInput>(input).and_then(run_git_show),
+        "GitBlame" => from_value::<GitBlameInput>(input).and_then(run_git_blame),
         _ => Err(format!("unsupported tool: {name}")),
     }
 }
@@ -1658,6 +1915,96 @@ fn run_cron_list(_input: Value) -> Result<String, String> {
     }))
 }
 
+const MEMORY_MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+#[allow(clippy::needless_pass_by_value)]
+fn run_memory_read(input: MemoryReadInput) -> Result<String, String> {
+    let store = memory_store_for_cwd()?;
+    let target = resolve_memory_path(&store, &input.file_path)?;
+    reject_symlink(&target)?;
+    let meta = std::fs::metadata(&target).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("memory file not found: {}", target.display())
+        } else {
+            format!("failed to read memory file: {e}")
+        }
+    })?;
+    if meta.len() > MEMORY_MAX_FILE_BYTES {
+        return Err(format!(
+            "memory file too large ({} bytes, max {MEMORY_MAX_FILE_BYTES})",
+            meta.len(),
+        ));
+    }
+    let content =
+        std::fs::read_to_string(&target).map_err(|e| format!("failed to read memory file: {e}"))?;
+    to_pretty_json(json!({
+        "file_path": target.display().to_string(),
+        "content": content
+    }))
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn run_memory_write(input: MemoryWriteInput) -> Result<String, String> {
+    if input.content.len() as u64 > MEMORY_MAX_FILE_BYTES {
+        return Err(format!(
+            "content too large ({} bytes, max {MEMORY_MAX_FILE_BYTES})",
+            input.content.len(),
+        ));
+    }
+    let store = memory_store_for_cwd()?;
+    let target = resolve_memory_path(&store, &input.file_path)?;
+    store
+        .ensure_dir()
+        .map_err(|e| format!("failed to create memory directory: {e}"))?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create parent directory: {e}"))?;
+    }
+    if target.exists() {
+        reject_symlink(&target)?;
+    }
+    let kind = if target.exists() { "update" } else { "create" };
+    std::fs::write(&target, &input.content)
+        .map_err(|e| format!("failed to write memory file: {e}"))?;
+    to_pretty_json(json!({
+        "type": kind,
+        "file_path": target.display().to_string(),
+        "memory_dir": store.memory_dir().display().to_string()
+    }))
+}
+
+fn reject_symlink(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(format!("refusing to follow symlink: {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn memory_store_for_cwd() -> Result<MemoryStore, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    Ok(MemoryStore::for_workspace(&cwd))
+}
+
+fn resolve_memory_path(store: &MemoryStore, relative: &str) -> Result<PathBuf, String> {
+    let relative = relative.trim();
+    if relative.is_empty() {
+        return Err("file_path must not be empty".to_string());
+    }
+    let path = Path::new(relative);
+    if path.is_absolute() {
+        return Err("file_path must be relative to the memory directory, not absolute".to_string());
+    }
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err("file_path must not contain '..' components".to_string());
+    }
+    Ok(store.memory_dir().join(path))
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn run_lsp(input: LspInput) -> Result<String, String> {
     let registry = global_lsp_registry();
@@ -1787,9 +2134,13 @@ fn run_remote_trigger(input: RemoteTriggerInput) -> Result<String, String> {
             let status = response.status().as_u16();
             let body = response.text().unwrap_or_default();
             let truncated_body = if body.len() > 8192 {
+                let mut end = 8192;
+                while !body.is_char_boundary(end) {
+                    end -= 1;
+                }
                 format!(
                     "{}\n\n[response truncated — {} bytes total]",
-                    &body[..8192],
+                    &body[..end],
                     body.len()
                 )
             } else {
@@ -1840,6 +2191,156 @@ fn run_testing_permission(input: TestingPermissionInput) -> Result<String, Strin
         "message": "Testing permission tool stub"
     }))
 }
+
+#[allow(clippy::needless_pass_by_value)]
+/// Execute `git status --short --branch` and return structured JSON output.
+/// Falls back to full `git status` if `short` is explicitly set to false.
+fn run_git_status(input: GitStatusInput) -> Result<String, String> {
+    let mut args: Vec<&str> = vec!["status"];
+    if input.short.unwrap_or(true) {
+        args.push("--short");
+        args.push("--branch");
+    }
+    match git_stdout(&args) {
+        Some(output) => to_pretty_json(json!({
+            "output": output
+        })),
+        None => Err(
+            "git status failed. Ensure the current directory is inside a git repository."
+                .to_string(),
+        ),
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+/// Execute `git diff` with optional --cached, commit, and path filters.
+/// Returns the diff output wrapped in a JSON object.
+fn run_git_diff(input: GitDiffInput) -> Result<String, String> {
+    let mut args: Vec<String> = vec!["diff".to_string()];
+    if input.staged.unwrap_or(false) {
+        args.push("--cached".to_string());
+    }
+    if let Some(ref commit) = input.commit {
+        if let Some(ref commit2) = input.commit2 {
+            args.push(format!("{commit}...{commit2}"));
+        } else {
+            args.push(commit.clone());
+        }
+    }
+    if let Some(ref path) = input.path {
+        args.push("--".to_string());
+        args.push(path.clone());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match git_stdout(&arg_refs) {
+        Some(output) => to_pretty_json(json!({
+            "output": output
+        })),
+        None => Err(
+            "git diff failed. Ensure the current directory is inside a git repository.".to_string(),
+        ),
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+/// Execute `git log` with count, author, date, and path filters.
+/// Defaults to the last 20 commits.
+fn run_git_log(input: GitLogInput) -> Result<String, String> {
+    let mut args: Vec<String> = vec!["log".to_string()];
+    let count = input.count.unwrap_or(20);
+    args.push(format!("-n{count}"));
+    if input.oneline.unwrap_or(false) {
+        args.push("--oneline".to_string());
+    }
+    if let Some(ref author) = input.author {
+        args.push(format!("--author={author}"));
+    }
+    if let Some(ref since) = input.since {
+        args.push(format!("--since={since}"));
+    }
+    if let Some(ref until) = input.until {
+        args.push(format!("--until={until}"));
+    }
+    if let Some(ref path) = input.path {
+        args.push("--".to_string());
+        args.push(path.clone());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match git_stdout(&arg_refs) {
+        Some(output) => to_pretty_json(json!({
+            "output": output
+        })),
+        None => Err(
+            "git log failed. Ensure the current directory is inside a git repository.".to_string(),
+        ),
+    }
+}
+
+/// Execute `git show` for a given commit, optionally with --stat or a file path.
+/// Uses the `commit:path` syntax when a path is specified.
+fn run_git_show(input: GitShowInput) -> Result<String, String> {
+    let mut args: Vec<String> = vec!["show".to_string()];
+
+    match input.format.as_deref() {
+        Some("metadata") if input.path.is_some() => {
+            return Err(
+                "GitShow format \"metadata\" cannot be combined with path; metadata describes a commit, not a blob. Use format \"patch\" or \"stat\" with path, or omit path."
+                    .to_string(),
+            );
+        }
+        Some("metadata") => {
+            args.push("--format=medium".to_string());
+            args.push("--no-patch".to_string());
+        }
+        Some("stat") => {
+            args.push("--stat".to_string());
+        }
+        Some("patch") | None => {
+            if input.format.is_none() && input.stat.unwrap_or(false) {
+                args.push("--stat".to_string());
+            }
+        }
+        Some(other) => {
+            return Err(format!(
+                "unknown GitShow format: \"{other}\". Supported values: \"patch\" (default), \"stat\", \"metadata\"."
+            ));
+        }
+    }
+
+    if let Some(ref path) = input.path {
+        args.push(format!("{}:{}", input.commit, path));
+    } else {
+        args.push(input.commit.clone());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match git_stdout(&arg_refs) {
+        Some(output) => to_pretty_json(json!({
+            "output": output
+        })),
+        None => Err(format!(
+            "git show {} failed. Ensure the commit exists.",
+            input.commit
+        )),
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+/// Execute `git blame` on a file, optionally restricted to a line range.
+fn run_git_blame(input: GitBlameInput) -> Result<String, String> {
+    let mut args: Vec<String> = vec!["blame".to_string()];
+    if let (Some(start), Some(end)) = (input.start_line, input.end_line) {
+        args.push(format!("-L{start},{end}"));
+    }
+    args.push(input.path.clone());
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match git_stdout(&arg_refs) {
+        Some(output) => to_pretty_json(json!({
+            "output": output
+        })),
+        None => Err(format!("git blame {} failed. Ensure the file exists and the directory is inside a git repository.", input.path)),
+    }
+}
+
 fn from_value<T: for<'de> Deserialize<'de>>(input: &Value) -> Result<T, String> {
     serde_json::from_value(input.clone()).map_err(|error| error.to_string())
 }
@@ -2109,10 +2610,61 @@ fn branch_divergence_output(
 #[allow(clippy::needless_pass_by_value)]
 fn run_read_file(input: ReadFileInput) -> Result<String, String> {
     let workspace = std::env::current_dir().map_err(|error| error.to_string())?;
-    to_pretty_json(
-        read_file_in_workspace(&input.path, input.offset, input.limit, &workspace)
-            .map_err(io_to_string)?,
-    )
+    let selector = input.selector.as_deref();
+    let (offset, limit, selector) = match selector.and_then(|s| s.strip_prefix(':')) {
+        Some("") => return Err("missing selector after ':'".into()),
+        Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => {
+            let start = s.parse::<usize>().map_err(|e| e.to_string())?;
+            let offset = start.checked_sub(1).ok_or("line numbers start at 1")?;
+            (Some(offset), None, None)
+        }
+        Some(s) => (None, None, Some(s)),
+        None => {
+            let limit = input
+                .limit
+                .into_iter()
+                .chain(input.max_summary_lines.map(std::num::NonZeroUsize::get))
+                .min();
+            (input.offset, limit, selector)
+        }
+    };
+    let mut output =
+        read_file_in_workspace_with_selector(&input.path, offset, limit, selector, &workspace)
+            .map_err(io_to_string)?;
+    if let Some(bytes) = input.max_summary_bytes.filter(|_| input.selector.is_none()) {
+        let file = &mut output.file;
+        if file.content.len() > bytes.get() {
+            let end = file.content.floor_char_boundary(bytes.get());
+            let next_is_newline = file.content[end..].starts_with('\n');
+            file.content.truncate(end);
+            file.truncated_by = Some("bytes".into());
+            file.num_lines = file.content.lines().count();
+            // A final line is complete even when its separator didn't fit.
+            let partial =
+                !file.content.is_empty() && !file.content.ends_with('\n') && !next_is_newline;
+            let resume = file.start_line + file.num_lines - usize::from(partial);
+            output.truncation_footer = Some(format!(
+                "[Showing {end} bytes from line {} of {}; re-read with selector \":{resume}\" to continue]",
+                file.start_line, file.total_lines
+            ));
+            return to_pretty_json(output);
+        }
+    }
+    // Only a summary budget that shortened the requested page needs a recovery hint.
+    if input.selector.is_none() && limit != input.limit {
+        let file = &mut output.file;
+        let end = file.start_line - 1 + file.num_lines;
+        if end < file.total_lines {
+            file.truncated_by = Some("lines".into());
+            output.truncation_footer = Some(format!(
+                "[Showing lines {}-{end} of {}; re-read with selector \":{}\" to continue]",
+                file.start_line,
+                file.total_lines,
+                end + 1
+            ));
+        }
+    }
+    to_pretty_json(output)
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -2138,18 +2690,30 @@ fn run_edit_file(input: EditFileInput) -> Result<String, String> {
     )
 }
 
-#[allow(clippy::needless_pass_by_value)]
-fn run_glob_search(input: GlobSearchInputValue) -> Result<String, String> {
+fn run_glob_search(input: &GlobSearchInputValue, patterns: &[String]) -> Result<String, String> {
     let workspace = std::env::current_dir().map_err(|error| error.to_string())?;
     to_pretty_json(
-        glob_search_in_workspace(&input.pattern, input.path.as_deref(), &workspace)
-            .map_err(io_to_string)?,
+        glob_search_in_workspace(
+            patterns,
+            input.path.as_deref(),
+            &workspace,
+            input.hidden.unwrap_or(true),
+            input.limit,
+        )
+        .map_err(io_to_string)?,
     )
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn run_grep_search(input: GrepSearchInput) -> Result<String, String> {
+fn run_grep_search(mut input: GrepSearchInput) -> Result<String, String> {
     let workspace = std::env::current_dir().map_err(|error| error.to_string())?;
+    if input.output_mode.as_deref() == Some("content")
+        && input.context_short.is_none()
+        && input.before.is_none()
+        && input.after.is_none()
+    {
+        input.context.get_or_insert(2);
+    }
     to_pretty_json(grep_search_in_workspace(&input, &workspace).map_err(io_to_string)?)
 }
 
@@ -2227,12 +2791,14 @@ fn classify_read_path_permission(path: &str, allow_missing: bool) -> PermissionM
     }
 }
 
-fn classify_glob_permission(input: &GlobSearchInputValue) -> PermissionMode {
+fn classify_glob_permission(input: &GlobSearchInputValue, patterns: &[String]) -> PermissionMode {
     let base_allowed = input
         .path
         .as_deref()
         .is_none_or(|path| path_within_current_workspace(path, false));
-    let pattern_allowed = path_within_current_workspace(&input.pattern, true);
+    let pattern_allowed = patterns
+        .iter()
+        .all(|pattern| path_within_current_workspace(pattern, true));
     if base_allowed && pattern_allowed {
         PermissionMode::ReadOnly
     } else {
@@ -2243,8 +2809,9 @@ fn classify_glob_permission(input: &GlobSearchInputValue) -> PermissionMode {
 fn classify_grep_permission(input: &GrepSearchInput) -> PermissionMode {
     if input
         .path
-        .as_deref()
-        .is_none_or(|path| path_within_current_workspace(path, false))
+        .iter()
+        .chain(input.paths.iter().flatten())
+        .all(|path| path_within_current_workspace(path, false))
     {
         PermissionMode::ReadOnly
     } else {
@@ -2259,7 +2826,7 @@ fn path_within_current_workspace(path: &str, allow_missing: bool) -> bool {
             '"' | '\'' | '`' | ',' | ';' | ')' | '(' | '[' | ']' | '{' | '}'
         )
     });
-    if looks_like_windows_absolute_path(trimmed) {
+    if !cfg!(windows) && looks_like_windows_absolute_path(trimmed) {
         return false;
     }
 
@@ -2327,7 +2894,9 @@ fn classify_powershell_permission(command: &str) -> PermissionMode {
 /// Extract the path argument from a `PowerShell` command.
 fn extract_powershell_path(command: &str) -> Option<String> {
     // Look for -Path parameter
-    if let Some(idx) = command.to_lowercase().find("-path") {
+    // ASCII-only lowercasing keeps byte offsets aligned with `command`; full Unicode
+    // lowercasing can change a character's UTF-8 length and shift `idx`.
+    if let Some(idx) = command.to_ascii_lowercase().find("-path") {
         let after_path = &command[idx + 5..];
         let path = after_path.split_whitespace().next()?;
         return Some(path.trim_matches('"').trim_matches('\'').to_string());
@@ -2361,6 +2930,20 @@ fn is_within_workspace(path: &str) -> bool {
 
     let path = PathBuf::from(trimmed);
 
+    // Reject any parent-directory traversal. Callers never need `..` to refer
+    // to files inside the workspace, and `..` defeats both checks below: the
+    // relative branch only inspects the leading component, and the absolute
+    // branch's `canonicalize()` silently falls back to the literal `..` path
+    // when the target does not exist yet (e.g. a file about to be created).
+    // Returning false here is the safe direction: it classifies the command as
+    // requiring full-access permission rather than workspace-write.
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+
     // If path is absolute, check if it starts with CWD
     if path.is_absolute() {
         if let Ok(cwd) = std::env::current_dir() {
@@ -2378,6 +2961,26 @@ fn run_powershell(input: PowerShellInput) -> Result<String, String> {
     to_pretty_json(execute_powershell(input).map_err(|error| error.to_string())?)
 }
 
+#[cfg(test)]
+mod workspace_traversal_guard_tests {
+    use super::is_within_workspace;
+
+    #[test]
+    fn rejects_parent_traversal_components() {
+        // Leading and embedded `..` must both be rejected (was previously a hole
+        // because only the leading component was inspected).
+        assert!(!is_within_workspace("../secrets"));
+        assert!(!is_within_workspace("src/../../etc/passwd"));
+        assert!(!is_within_workspace("a/b/../../../etc/crontab"));
+    }
+
+    #[test]
+    fn allows_plain_relative_paths() {
+        assert!(is_within_workspace("src/main.rs"));
+        assert!(is_within_workspace("Cargo.toml"));
+    }
+}
+
 fn to_pretty_json<T: serde::Serialize>(value: T) -> Result<String, String> {
     serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
 }
@@ -2392,6 +2995,11 @@ struct ReadFileInput {
     path: String,
     offset: Option<usize>,
     limit: Option<usize>,
+    #[serde(rename = "maxSummaryLines")]
+    max_summary_lines: Option<std::num::NonZeroUsize>,
+    #[serde(rename = "maxSummaryBytes")]
+    max_summary_bytes: Option<std::num::NonZeroUsize>,
+    selector: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2403,15 +3011,35 @@ struct WriteFileInput {
 #[derive(Debug, Deserialize)]
 struct EditFileInput {
     path: String,
+    #[serde(alias = "old_text")]
     old_string: String,
+    #[serde(alias = "new_text")]
     new_string: String,
+    #[serde(alias = "all")]
     replace_all: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
 struct GlobSearchInputValue {
-    pattern: String,
+    pattern: Option<String>,
+    paths: Option<Vec<String>>,
     path: Option<String>,
+    hidden: Option<bool>,
+    limit: Option<std::num::NonZeroUsize>,
+}
+
+impl GlobSearchInputValue {
+    fn patterns(&self) -> Result<&[String], String> {
+        match (&self.pattern, &self.paths) {
+            (Some(pattern), None) if !pattern.is_empty() => Ok(std::slice::from_ref(pattern)),
+            (None, Some(paths)) if !paths.is_empty() && paths.iter().all(|p| !p.is_empty()) => {
+                Ok(paths)
+            }
+            _ => Err(
+                "glob_search requires either pattern or paths with nonempty glob patterns".into(),
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -2643,6 +3271,17 @@ struct CronDeleteInput {
 }
 
 #[derive(Debug, Deserialize)]
+struct MemoryReadInput {
+    file_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MemoryWriteInput {
+    file_path: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct LspInput {
     action: String,
     #[serde(default)]
@@ -2690,6 +3329,88 @@ struct McpToolInput {
 #[derive(Debug, Deserialize)]
 struct TestingPermissionInput {
     action: String,
+}
+
+/// Input for the GitStatus tool: shows working tree status.
+/// Defaults to --short --branch mode for concise, parseable output.
+#[derive(Debug, Deserialize)]
+struct GitStatusInput {
+    #[serde(default)]
+    /// If true, use --short --branch format. Defaults to true.
+    short: Option<bool>,
+}
+
+/// Input for the GitDiff tool: shows changes between commits, index, and working tree.
+/// All fields are optional - calling with no options is equivalent to `git diff`.
+#[derive(Debug, Deserialize)]
+struct GitDiffInput {
+    #[serde(default)]
+    /// File path to diff. Prepends `--` before the path.
+    path: Option<String>,
+    #[serde(default)]
+    /// If true, show staged changes (`git diff --cached`).
+    staged: Option<bool>,
+    #[serde(default)]
+    /// A commit hash, tag, or branch to diff against.
+    commit: Option<String>,
+    #[serde(default)]
+    /// A second commit for range diffs (commit...commit2).
+    commit2: Option<String>,
+}
+
+/// Input for the GitLog tool: shows commit history.
+/// Defaults to the last 20 commits in full format.
+#[derive(Debug, Deserialize)]
+struct GitLogInput {
+    #[serde(default)]
+    /// File or directory path to filter commits by.
+    path: Option<String>,
+    #[serde(default)]
+    /// Maximum number of commits to return. Defaults to 20.
+    count: Option<usize>,
+    #[serde(default)]
+    /// If true, use --oneline format (hash + subject only).
+    oneline: Option<bool>,
+    #[serde(default)]
+    /// Filter commits by author pattern.
+    author: Option<String>,
+    #[serde(default)]
+    /// Filter commits since date (e.g. "2024-01-01" or "2.weeks").
+    since: Option<String>,
+    #[serde(default)]
+    /// Filter commits until date.
+    until: Option<String>,
+}
+
+/// Input for the GitShow tool: shows a commit, tag, or tree object.
+#[derive(Debug, Deserialize)]
+struct GitShowInput {
+    /// Commit hash, tag, or branch ref to show. Required.
+    commit: String,
+    #[serde(default)]
+    /// If set, show only this file at the given commit (commit:path syntax).
+    path: Option<String>,
+    #[serde(default)]
+    /// If true, show diffstat summary instead of full diff.
+    stat: Option<bool>,
+    #[serde(default)]
+    /// Output format: "patch" (default) shows the full diff, "stat" shows a diffstat summary, and "metadata" shows commit info without the diff. When set, takes priority over `stat`.
+    format: Option<String>,
+}
+
+/// Input for the GitBlame tool: shows per-line author/revision info for a file.
+#[derive(Debug, Deserialize)]
+struct GitBlameInput {
+    /// File path to blame. Required.
+    path: String,
+    #[serde(rename = "start_line")]
+    #[serde(default)]
+    /// Start of line range (1-based). Only used if end_line is also set.
+    start_line: Option<usize>,
+    #[serde(rename = "end_line")]
+    #[serde(default)]
+    /// End of line range (1-based). Only used if start_line is also set.
+    end_line: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2935,16 +3656,26 @@ fn execute_web_search(input: &WebSearchInput) -> Result<WebSearchOutput, String>
     let client = build_http_client()?;
     let search_url = build_search_url(&input.query)?;
     let response = client
-        .get(search_url)
+        .get(search_url.as_str())
         .send()
         .map_err(|error| error.to_string())?;
+
+    // DuckDuckGo answers its bot challenge with HTTP 202 and a page without
+    // results, so anything but 200 is an unusable results page.
+    let status = response.status();
+    if status != reqwest::StatusCode::OK {
+        return Err(format!(
+            "Web search unavailable (HTTP {}) - the search provider is blocked or unreachable",
+            status.as_u16()
+        ));
+    }
 
     let final_url = response.url().clone();
     let html = response.text().map_err(|error| error.to_string())?;
     let mut hits = extract_search_hits(&html);
 
     if hits.is_empty() && final_url.host_str().is_some() {
-        hits = extract_search_hits_from_generic_links(&html);
+        hits = extract_search_hits_from_generic_links(&html, search_url.host_str());
     }
 
     if let Some(allowed) = input.allowed_domains.as_ref() {
@@ -2996,8 +3727,10 @@ fn build_http_client() -> Result<Client, String> {
 fn normalize_fetch_url(url: &str) -> Result<String, String> {
     let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
     if parsed.scheme() == "http" {
+        // host_str() keeps the brackets around an IPv6 address, so the IPv6
+        // loopback is "[::1]", not "::1".
         let host = parsed.host_str().unwrap_or_default();
-        if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+        if host != "localhost" && host != "127.0.0.1" && host != "[::1]" {
             let mut upgraded = parsed;
             upgraded
                 .set_scheme("https")
@@ -3006,6 +3739,26 @@ fn normalize_fetch_url(url: &str) -> Result<String, String> {
         }
     }
     Ok(parsed.to_string())
+}
+
+#[cfg(test)]
+mod normalize_fetch_url_tests {
+    use super::normalize_fetch_url;
+
+    #[test]
+    fn plain_http_to_a_loopback_host_is_not_upgraded() {
+        for url in [
+            "http://localhost:8080/a",
+            "http://127.0.0.1:8080/a",
+            "http://[::1]:8080/a",
+        ] {
+            assert_eq!(normalize_fetch_url(url).unwrap(), url);
+        }
+        assert_eq!(
+            normalize_fetch_url("http://example.com/a").unwrap(),
+            "https://example.com/a"
+        );
+    }
 }
 
 fn build_search_url(query: &str) -> Result<reqwest::Url, String> {
@@ -3056,7 +3809,9 @@ fn summarize_web_fetch(
 
 fn extract_title(content: &str, raw_body: &str, content_type: &str) -> Option<String> {
     if content_type.contains("html") {
-        let lowered = raw_body.to_lowercase();
+        // ASCII-only lowercasing keeps byte offsets aligned with `raw_body`;
+        // full Unicode lowercasing can change a character's UTF-8 length.
+        let lowered = raw_body.to_ascii_lowercase();
         if let Some(start) = lowered.find("<title>") {
             let after = start + "<title>".len();
             if let Some(end_rel) = lowered[after..].find("</title>") {
@@ -3078,14 +3833,46 @@ fn extract_title(content: &str, raw_body: &str, content_type: &str) -> Option<St
     None
 }
 
+#[cfg(test)]
+mod extract_title_tests {
+    use super::extract_title;
+
+    #[test]
+    fn title_offsets_survive_characters_that_change_length_when_lowercased() {
+        // U+0130 is two bytes but lowercases to three, which used to shift
+        // every offset found in the lowercased copy.
+        let body = "<html><head>\u{130}\u{130}\u{130}<title>Hello World</title></head></html>";
+        assert_eq!(
+            extract_title("", body, "text/html"),
+            Some("Hello World".to_string())
+        );
+    }
+
+    #[test]
+    fn title_tag_is_matched_case_insensitively() {
+        let body = "<HTML><TITLE>Upper</TITLE></HTML>";
+        assert_eq!(
+            extract_title("", body, "text/html"),
+            Some("Upper".to_string())
+        );
+    }
+}
+
 fn html_to_text(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
     let mut in_tag = false;
     let mut previous_was_space = false;
+    let mut skip_until = 0;
 
-    for ch in html.chars() {
+    for (index, ch) in html.char_indices() {
+        if index < skip_until {
+            continue;
+        }
         match ch {
-            '<' => in_tag = true,
+            '<' => match raw_text_element_len(&html[index..]) {
+                Some(len) => skip_until = index + len,
+                None => in_tag = true,
+            },
             '>' => in_tag = false,
             _ if in_tag => {}
             '&' => {
@@ -3108,14 +3895,138 @@ fn html_to_text(html: &str) -> String {
     collapse_whitespace(&decode_html_entities(&text))
 }
 
+/// Byte length of the `<script>` or `<style>` element that `html` starts
+/// with, through its end tag (or the end of `html` when it is never closed).
+/// Their content is code, not page text.
+fn raw_text_element_len(html: &str) -> Option<usize> {
+    fn matches_name(input: &str, name: &str) -> bool {
+        input
+            .get(..name.len())
+            .is_some_and(|tag| tag.eq_ignore_ascii_case(name))
+            && input
+                .as_bytes()
+                .get(name.len())
+                .is_some_and(|&next| next == b'>' || next == b'/' || next.is_ascii_whitespace())
+    }
+
+    let opening = html.strip_prefix('<')?;
+    let name = ["script", "style"]
+        .into_iter()
+        .find(|name| matches_name(opening, name))?;
+    let len = html
+        .match_indices("</")
+        .find(|&(index, _)| matches_name(&html[index + 2..], name))
+        .and_then(|(close, _)| html[close..].find('>').map(|end| close + end + 1))
+        .unwrap_or(html.len());
+    Some(len)
+}
+
+#[cfg(test)]
+mod html_to_text_tests {
+    use super::html_to_text;
+
+    #[test]
+    fn script_and_style_content_is_not_page_text() {
+        let html = "<html><head><style>body { color: red; }</style>\
+            <SCRIPT type=\"text/javascript\">if (1 < 2) { track(); }</SCRIPT></head>\
+            <body><p>Hello</p> <p>world</p></body></html>";
+        assert_eq!(html_to_text(html), "Hello world");
+        assert_eq!(html_to_text("<p>Text</p><script>var x = 1;"), "Text");
+    }
+
+    #[test]
+    fn given_longer_end_tag_names_when_extracting_text_then_code_stays_hidden() {
+        let html = "Before<script>const s = '</scripture>'; hidden();</ScRiPt >\
+            <style>/* </style-sheet> */ body { color: red; }</STYLE/>After";
+        assert_eq!(html_to_text(html), "BeforeAfter");
+        assert_eq!(html_to_text("Visible<script>π</scripté>hidden"), "Visible");
+    }
+}
+
 fn decode_html_entities(input: &str) -> String {
-    input
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
+    // One left-to-right pass, so the escaped text "&amp;lt;" decodes once, to
+    // "&lt;", and never on to "<".
+    let mut decoded = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        decoded.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        if let Some((ch, len)) = decode_html_entity(rest) {
+            decoded.push(ch);
+            rest = &rest[len..];
+        } else {
+            decoded.push('&');
+            rest = &rest[1..];
+        }
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+/// Longest entity this decoder reads, `&#x10FFFF;` with room to spare, so a
+/// stray `&` never scans far ahead for a `;`.
+const MAX_HTML_ENTITY_LEN: usize = 12;
+
+/// Decode the entity at the start of `input` (which starts with `&`) into its
+/// character and byte length: a few named entities plus decimal (`&#039;`)
+/// and hexadecimal (`&#x27;`) character references.
+fn decode_html_entity(input: &str) -> Option<(char, usize)> {
+    let end = input
+        .bytes()
+        .take(MAX_HTML_ENTITY_LEN)
+        .position(|byte| byte == b';')?;
+    let ch = match &input[1..end] {
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "amp" => '&',
+        "nbsp" => ' ',
+        name => {
+            let reference = name.strip_prefix('#')?;
+            let (digits, radix) = match reference.strip_prefix(['x', 'X']) {
+                Some(hex) => (hex, 16),
+                None => (reference, 10),
+            };
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return None;
+            }
+            let code = u32::from_str_radix(digits, radix).ok()?;
+            char::from_u32(code).filter(|ch| *ch != '\0')?
+        }
+    };
+    Some((ch, end + 1))
+}
+
+#[cfg(test)]
+mod decode_html_entities_tests {
+    use super::decode_html_entities;
+
+    #[test]
+    fn an_escaped_entity_is_decoded_only_once() {
+        assert_eq!(decode_html_entities("a &lt;b&gt; &amp; c"), "a <b> & c");
+        assert_eq!(
+            decode_html_entities("write &amp;lt;div&amp;gt; for &amp;quot;"),
+            "write &lt;div&gt; for &quot;"
+        );
+        assert_eq!(
+            decode_html_entities("https://e.com/?a=1&amp;amp;b=2"),
+            "https://e.com/?a=1&amp;b=2"
+        );
+    }
+
+    #[test]
+    fn numeric_character_references_are_decoded() {
+        // PHP's htmlspecialchars writes &#039;, Python's html.escape &#x27;.
+        assert_eq!(
+            decode_html_entities("It&#039;s &#x27;quoted&#X27; &#8212; caf&#233;"),
+            "It's 'quoted' \u{2014} caf\u{e9}"
+        );
+        // Still decoded once, and malformed or out-of-range references stay as written.
+        assert_eq!(
+            decode_html_entities("&amp;#39; &#; &#xZZ; &#1114112; &#39"),
+            "&#39; &#; &#xZZ; &#1114112; &#39"
+        );
+    }
 }
 
 fn collapse_whitespace(input: &str) -> String {
@@ -3167,7 +4078,7 @@ fn extract_search_hits(html: &str) -> Vec<SearchHit> {
     hits
 }
 
-fn extract_search_hits_from_generic_links(html: &str) -> Vec<SearchHit> {
+fn extract_search_hits_from_generic_links(html: &str, search_host: Option<&str>) -> Vec<SearchHit> {
     let mut hits = Vec::new();
     let mut remaining = html;
 
@@ -3198,6 +4109,11 @@ fn extract_search_hits_from_generic_links(html: &str) -> Vec<SearchHit> {
         }
         let decoded_url = decode_duckduckgo_redirect(&url).unwrap_or(url);
         if decoded_url.starts_with("http://") || decoded_url.starts_with("https://") {
+            if is_search_engine_link(&decoded_url, search_host) {
+                remaining = &after_tag[end_anchor_idx + 4..];
+                continue;
+            }
+
             hits.push(SearchHit {
                 title: title.trim().to_string(),
                 url: decoded_url,
@@ -3278,6 +4194,20 @@ fn normalize_domain_filter(domain: &str) -> String {
         .trim_start_matches('.')
         .trim_end_matches('/')
         .to_ascii_lowercase()
+}
+
+/// A generic-fallback link that points back at DuckDuckGo or at the configured
+/// search host is page chrome (home, settings, challenge), never a result.
+fn is_search_engine_link(url: &str, search_host: Option<&str>) -> bool {
+    let Some(host) = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
+    else {
+        return false;
+    };
+    host == "duckduckgo.com"
+        || host.ends_with(".duckduckgo.com")
+        || search_host.is_some_and(|search_host| host.eq_ignore_ascii_case(search_host))
 }
 
 fn dedupe_hits(hits: &mut Vec<SearchHit>) {
@@ -3615,10 +4545,7 @@ fn parse_skill_frontmatter_value(contents: &str, key: &str) -> Option<String> {
             break;
         }
         if let Some(value) = trimmed.strip_prefix(&format!("{key}:")) {
-            let value = value
-                .trim()
-                .trim_matches(|ch| matches!(ch, '"' | '\''))
-                .trim();
+            let value = unquote_skill_frontmatter_value(value.trim());
             if !value.is_empty() {
                 return Some(value.to_string());
             }
@@ -3626,6 +4553,21 @@ fn parse_skill_frontmatter_value(contents: &str, key: &str) -> Option<String> {
     }
 
     None
+}
+
+/// Strip one matching pair of outer quotes, so quotes inside the value (as in
+/// "Run 'make' first") are kept.
+fn unquote_skill_frontmatter_value(value: &str) -> &str {
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .or_else(|| {
+            value
+                .strip_prefix('\'')
+                .and_then(|rest| rest.strip_suffix('\''))
+        })
+        .unwrap_or(value)
+        .trim()
 }
 
 const DEFAULT_AGENT_MODEL: &str = "claude-opus-4-6";
@@ -3781,6 +4723,7 @@ fn build_agent_system_prompt(subagent_type: &str, model: &str) -> Result<Vec<Str
         DEFAULT_AGENT_SYSTEM_DATE.to_string(),
         std::env::consts::OS,
         "unknown",
+        model,
         model_family_identity_for(model),
     )
     .map_err(|error| error.to_string())?;
@@ -3876,7 +4819,7 @@ fn allowed_tools_for_subagent(subagent_type: &str) -> BTreeSet<String> {
             "PowerShell",
         ],
     };
-    tools.into_iter().map(str::to_string).collect()
+    tools.into_iter().map(canonical_allowed_tool_name).collect()
 }
 
 fn agent_permission_policy() -> PermissionPolicy {
@@ -4904,7 +5847,10 @@ impl SubagentToolExecutor {
 
 impl ToolExecutor for SubagentToolExecutor {
     fn execute(&mut self, tool_name: &str, input: &str) -> Result<String, ToolError> {
-        if !self.allowed_tools.contains(tool_name) {
+        if !self
+            .allowed_tools
+            .contains(&canonical_allowed_tool_name(tool_name))
+        {
             return Err(ToolError::new(format!(
                 "tool `{tool_name}` is not enabled for this sub-agent"
             )));
@@ -4919,59 +5865,107 @@ impl ToolExecutor for SubagentToolExecutor {
 fn tool_specs_for_allowed_tools(allowed_tools: Option<&BTreeSet<String>>) -> Vec<ToolSpec> {
     mvp_tool_specs()
         .into_iter()
-        .filter(|spec| allowed_tools.is_none_or(|allowed| allowed.contains(spec.name)))
+        .filter(|spec| {
+            allowed_tools
+                .is_none_or(|allowed| allowed.contains(&canonical_allowed_tool_name(spec.name)))
+        })
         .collect()
 }
 
 fn convert_messages(messages: &[ConversationMessage]) -> Vec<InputMessage> {
     messages
         .iter()
-        .filter_map(|message| {
-            let role = match message.role {
-                MessageRole::System | MessageRole::User | MessageRole::Tool => "user",
-                MessageRole::Assistant => "assistant",
-            };
-            let content = message
-                .blocks
-                .iter()
-                .map(|block| match block {
-                    ContentBlock::Text { text } => InputContentBlock::Text { text: text.clone() },
-                    ContentBlock::Thinking {
-                        thinking,
-                        signature,
-                    } => InputContentBlock::Thinking {
-                        thinking: thinking.clone(),
-                        signature: signature.clone(),
-                    },
-                    ContentBlock::ToolUse { id, name, input } => InputContentBlock::ToolUse {
-                        id: id.clone(),
-                        name: name.clone(),
-                        input: serde_json::from_str(input)
-                            .unwrap_or_else(|_| serde_json::json!({ "raw": input })),
-                    },
-                    ContentBlock::ToolResult {
-                        tool_use_id,
-                        output,
-                        is_error,
-                        ..
-                    } => InputContentBlock::ToolResult {
-                        tool_use_id: tool_use_id.clone(),
-                        content: vec![ToolResultContentBlock::Text {
-                            text: output.clone(),
-                        }],
-                        is_error: *is_error,
-                    },
-                })
-                .filter(
-                    |block| !matches!(block, InputContentBlock::Text { text } if text.is_empty()),
-                )
-                .collect::<Vec<_>>();
-            (!content.is_empty()).then(|| InputMessage {
-                role: role.to_string(),
-                content,
-            })
+        .filter_map(convert_message)
+        .fold(Vec::new(), absorb_tool_result_message)
+}
+
+/// Converts one conversation message into its wire form.
+fn convert_message(message: &ConversationMessage) -> Option<InputMessage> {
+    let role = match message.role {
+        MessageRole::System | MessageRole::User | MessageRole::Tool => "user",
+        MessageRole::Assistant => "assistant",
+    };
+    let content = message
+        .blocks
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text { text } => InputContentBlock::Text { text: text.clone() },
+            ContentBlock::Thinking {
+                thinking,
+                signature,
+            } => InputContentBlock::Thinking {
+                thinking: thinking.clone(),
+                signature: signature.clone(),
+            },
+            ContentBlock::ToolUse { id, name, input } => InputContentBlock::ToolUse {
+                id: id.clone(),
+                name: name.clone(),
+                input: serde_json::from_str(input)
+                    .unwrap_or_else(|_| serde_json::json!({ "raw": input })),
+            },
+            ContentBlock::ToolResult {
+                tool_use_id,
+                output,
+                is_error,
+                ..
+            } => InputContentBlock::ToolResult {
+                tool_use_id: tool_use_id.clone(),
+                content: vec![ToolResultContentBlock::Text {
+                    text: output.clone(),
+                }],
+                is_error: *is_error,
+            },
         })
-        .collect()
+        .filter(|block| !matches!(block, InputContentBlock::Text { text } if text.is_empty()))
+        .collect::<Vec<_>>();
+    (!content.is_empty()).then(|| InputMessage {
+        role: role.to_string(),
+        content,
+    })
+}
+
+/// Identical in `rusty-claude-cli` and `tools`; kept in both copies by review
+/// decision rather than shared, but they must still be changed together.
+///
+/// The two `convert_messages` call sites are not interchangeable: `tools` drops
+/// empty `Text` blocks and the CLI keeps them. That difference is confined to
+/// `convert_message`, so it constrains hoisting the whole conversion, not this
+/// fold. It is reachable when history is not built from the model stream — an
+/// empty `user_text("")` or a persisted `"text":""` restored from a session log
+/// bypasses the `flush_text_block` filter that the streaming path applies.
+/// Appends a message, merging a run of pure tool-result messages into one.
+///
+/// `runtime` records one `MessageRole::Tool` message per tool call, but the
+/// Anthropic Messages API requires every `tool_use` of an assistant turn to be
+/// answered by `tool_result` blocks in the single message that follows it, so a
+/// parallel tool-call turn must not reach the provider as one message per
+/// result. A merge requires both the accumulated message and the incoming one to
+/// be pure tool results: checking only the accumulated side would fold the
+/// assistant reply that follows a tool result into the tool-result message and
+/// lose its role.
+fn absorb_tool_result_message(
+    mut messages: Vec<InputMessage>,
+    message: InputMessage,
+) -> Vec<InputMessage> {
+    if is_tool_result_only(&message) {
+        if let Some(previous) = messages.last_mut() {
+            if previous.role == "user" && is_tool_result_only(previous) {
+                previous.content.extend(message.content);
+                return messages;
+            }
+        }
+    }
+    messages.push(message);
+    messages
+}
+
+/// Reports whether a wire message carries tool results and nothing else.
+fn is_tool_result_only(message: &InputMessage) -> bool {
+    !message.content.is_empty()
+        && message
+            .content
+            .iter()
+            .all(|block| matches!(block, InputContentBlock::ToolResult { .. }))
 }
 
 fn push_output_block(
@@ -5143,7 +6137,9 @@ fn search_tool_specs(query: &str, max_results: usize, specs: &[SearchableToolSpe
                 spec.description.to_lowercase()
             );
             let normalized_haystack = format!("{canonical_name} {normalized_description}");
-            if required.iter().any(|term| !haystack.contains(term)) {
+            if required.iter().any(|term| {
+                !haystack.contains(term) && canonical_tool_token(term) != canonical_name
+            }) {
                 return None;
             }
 
@@ -5319,7 +6315,7 @@ fn execute_notebook_edit(input: NotebookEditInput) -> Result<NotebookEditOutput,
         NotebookEditMode::Insert => {
             let resolved_cell_type = resolved_cell_type
                 .ok_or_else(|| String::from("insert mode requires a cell type"))?;
-            let new_id = make_cell_id(cells.len());
+            let new_id = make_cell_id(cells);
             let new_cell = build_notebook_cell(&new_id, resolved_cell_type, &new_source);
             let insert_at = target_index.map_or(cells.len(), |index| index + 1);
             cells.insert(insert_at, new_cell);
@@ -5755,15 +6751,19 @@ fn execute_repl(input: ReplInput) -> Result<ReplOutput, String> {
 }
 
 struct ReplRuntime {
-    program: &'static str,
+    program: PathBuf,
     args: &'static [&'static str],
 }
 
 fn resolve_repl_runtime(language: &str) -> Result<ReplRuntime, String> {
     match language.trim().to_ascii_lowercase().as_str() {
         "python" | "py" => Ok(ReplRuntime {
-            program: detect_first_command(&["python3", "python"])
-                .ok_or_else(|| String::from("python runtime not found"))?,
+            program: detect_first_command(if cfg!(windows) {
+                &["python", "python3"]
+            } else {
+                &["python3", "python"]
+            })
+            .ok_or_else(|| String::from("python runtime not found"))?,
             args: &["-c"],
         }),
         "javascript" | "js" | "node" => Ok(ReplRuntime {
@@ -5780,11 +6780,8 @@ fn resolve_repl_runtime(language: &str) -> Result<ReplRuntime, String> {
     }
 }
 
-fn detect_first_command(commands: &[&'static str]) -> Option<&'static str> {
-    commands
-        .iter()
-        .copied()
-        .find(|command| command_exists(command))
+fn detect_first_command(commands: &[&str]) -> Option<PathBuf> {
+    commands.iter().find_map(|command| resolve_command(command))
 }
 
 #[derive(Clone, Copy)]
@@ -6108,37 +7105,62 @@ fn execute_powershell(input: PowerShellInput) -> std::io::Result<runtime::BashCo
     }
     let shell = detect_powershell_shell()?;
     execute_shell_command(
-        shell,
+        &shell,
         &input.command,
         input.timeout,
         input.run_in_background,
     )
 }
 
-fn detect_powershell_shell() -> std::io::Result<&'static str> {
-    if command_exists("pwsh") {
-        Ok("pwsh")
-    } else if command_exists("powershell") {
-        Ok("powershell")
-    } else {
-        Err(std::io::Error::new(
+fn detect_powershell_shell() -> std::io::Result<PathBuf> {
+    detect_first_command(&["pwsh", "powershell"]).ok_or_else(|| {
+        std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "PowerShell executable not found (expected `pwsh` or `powershell` in PATH)",
-        ))
-    }
+        )
+    })
 }
 
-fn command_exists(command: &str) -> bool {
-    std::process::Command::new("sh")
-        .arg("-lc")
-        .arg(format!("command -v {command} >/dev/null 2>&1"))
-        .status()
-        .is_ok_and(|status| status.success())
+// Resolve the same executable that we will launch, without invoking a login
+// shell (which can replace PATH). Windows also needs the selected extension:
+// Command does not apply PATHEXT when given a bare program name.
+fn resolve_command(command: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+    for directory in std::env::split_paths(&path) {
+        let candidate = directory.join(command);
+        #[cfg(windows)]
+        {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            for extension in extensions
+                .split(';')
+                .filter(|extension| !extension.is_empty())
+            {
+                let candidate = directory.join(format!("{command}{extension}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::metadata(&candidate).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            }) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_lines)]
 fn execute_shell_command(
-    shell: &str,
+    shell: &Path,
     command: &str,
     timeout: Option<u64>,
     run_in_background: Option<bool>,
@@ -6344,20 +7366,17 @@ fn format_notebook_edit_mode(mode: NotebookEditMode) -> String {
     }
 }
 
-fn make_cell_id(index: usize) -> String {
-    format!("cell-{}", index + 1)
+fn make_cell_id(cells: &[Value]) -> String {
+    (cells.len() + 1..)
+        .map(|n| format!("cell-{n}"))
+        .find(|id| !cells.iter().any(|cell| cell["id"] == id.as_str()))
+        .expect("there is always a free id")
 }
 
+/// The skill's frontmatter description. A "description:" line in the body is
+/// prompt text, not metadata.
 fn parse_skill_description(contents: &str) -> Option<String> {
-    for line in contents.lines() {
-        if let Some(value) = line.strip_prefix("description:") {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
+    parse_skill_frontmatter_value(contents, "description")
 }
 
 pub mod lane_completion;
@@ -6377,19 +7396,20 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        agent_permission_policy, allowed_tools_for_subagent, build_agent_system_prompt,
-        classify_lane_failure, derive_agent_state, execute_agent_with_spawn, execute_tool,
-        extract_recovery_outcome, final_assistant_text, global_cron_registry,
-        maybe_commit_provenance, mvp_tool_specs, permission_mode_from_plugin,
-        persist_agent_terminal_state, push_output_block, run_task_packet, AgentInput, AgentJob,
-        GlobalToolRegistry, LaneEventName, LaneFailureClass, ProviderRuntimeClient,
-        SubagentToolExecutor,
+        absorb_tool_result_message, agent_permission_policy, allowed_tools_for_subagent,
+        build_agent_system_prompt, classify_lane_failure, convert_message, derive_agent_state,
+        execute_agent_with_spawn, execute_tool, extract_recovery_outcome, final_assistant_text,
+        global_cron_registry, maybe_commit_provenance, mvp_tool_specs, parse_skill_description,
+        parse_skill_name, permission_mode_from_plugin, persist_agent_terminal_state,
+        push_output_block, run_task_packet, AgentInput, AgentJob, GlobalToolRegistry,
+        LaneEventName, LaneFailureClass, ProviderRuntimeClient, SubagentToolExecutor,
     };
-    use api::OutputContentBlock;
+    use api::{InputContentBlock, InputMessage, OutputContentBlock};
     use runtime::ProviderFallbackConfig;
     use runtime::{
-        permission_enforcer::PermissionEnforcer, ApiRequest, AssistantEvent, ConversationRuntime,
-        PermissionMode, PermissionPolicy, RuntimeError, Session, TaskPacket, ToolExecutor,
+        permission_enforcer::PermissionEnforcer, ApiClient, ApiRequest, AssistantEvent,
+        ContentBlock, ConversationMessage, ConversationRuntime, PermissionMode, PermissionPolicy,
+        RuntimeError, Session, TaskPacket, ToolExecutor,
     };
     use serde_json::json;
 
@@ -6491,6 +7511,321 @@ mod tests {
     }
 
     #[test]
+    fn git_show_schema_exposes_format_enum() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "GitShow")
+            .expect("GitShow spec");
+        assert_eq!(
+            spec.input_schema["properties"]["format"]["enum"],
+            json!(["patch", "stat", "metadata"])
+        );
+    }
+
+    #[test]
+    fn given_grep_search_when_using_i_then_matches_case_insensitively() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        for (flag, enabled, expected) in [("-i", true, 1), ("i", false, 0), ("i", true, 1)] {
+            let input = json!({
+                "path": "Cargo.toml",
+                "pattern": r"^\[PACKAGE\]$",
+                (flag): enabled
+            });
+            let result = registry.execute("grep_search", &input).expect("grep");
+            let output: serde_json::Value = serde_json::from_str(&result).expect("json");
+            assert_eq!(output["numFiles"], expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn given_grep_paths_then_only_requested_files_are_searched_once() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let mut input = json!({"paths": ["src"], "pattern": r"^\[package\]"});
+        let search = |input: &serde_json::Value| {
+            let result = registry.execute("grep_search", input).expect("grep");
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()
+        };
+        assert_eq!(search(&input)["numFiles"], 0);
+        input["paths"] = json!(["Cargo.toml", "src", "src/lib.rs"]);
+        input["pattern"] = json!(r"^\[package\]|^fn classify_grep_permission\(");
+        assert_eq!(search(&input)["numFiles"], 2);
+        input["limit"] = json!(1);
+        assert_eq!(search(&input)["numFiles"], 1);
+        for invalid in [json!([]), json!([" "]), json!(["Cargo.toml", ".."])] {
+            input["paths"] = invalid;
+            assert!(registry.execute("grep_search", &input).is_err());
+        }
+        input["paths"] = json!(["src"]);
+        input["path"] = json!("Cargo.toml");
+        assert!(registry.execute("grep_search", &input).is_err());
+    }
+
+    #[test]
+    fn given_grep_search_schema_then_glob_exclude_is_an_optional_string_array() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        let exclusions = &spec.input_schema["properties"]["glob_exclude"];
+        assert_eq!(exclusions["type"], "array");
+        assert_eq!(exclusions["items"]["type"], "string");
+        assert_eq!(spec.input_schema["required"], json!(["pattern"]));
+    }
+
+    #[test]
+    fn given_glob_exclude_when_grep_search_then_any_matching_pattern_skips_file() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let mut input = json!({
+            "path": "Cargo.toml",
+            "pattern": r"^\[package\]",
+            "glob": "*.toml",
+            "glob_exclude": ["*.rs"]
+        });
+        let count = |input: &serde_json::Value| {
+            let result = registry.execute("grep_search", input).expect("grep");
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()["numFiles"].clone()
+        };
+        assert_eq!(count(&input), 1);
+        input["glob_exclude"] = json!(["*.rs", "*.toml"]);
+        assert_eq!(count(&input), 0);
+        input["glob_exclude"] = json!(["Cargo.toml"]);
+        assert_eq!(count(&input), 0);
+        input.as_object_mut().unwrap().remove("glob");
+        assert_eq!(count(&input), 0);
+        input["glob_exclude"] = json!([]);
+        assert_eq!(count(&input), 1);
+        input["glob_exclude"] = json!("*.toml");
+        assert!(registry.execute("grep_search", &input).is_err());
+        input["glob_exclude"] = json!(["["]);
+        assert!(registry.execute("grep_search", &input).is_err());
+    }
+
+    #[test]
+    fn given_grep_content_when_context_omitted_then_shows_two_lines_each_side() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let input = json!({
+            "path": "Cargo.toml",
+            "pattern": r"^edition\.workspace",
+            "output_mode": "content"
+        });
+        let search = |input: &serde_json::Value| {
+            let result = registry.execute("grep_search", input).unwrap();
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()
+        };
+        let output = search(&input);
+        assert_eq!(output["numLines"], 5);
+        let content = output["content"].as_str().unwrap();
+        assert!(content.contains("name = \"tools\""));
+        assert!(content.contains("publish.workspace"));
+        for (key, expected) in [("context", 1), ("-C", 3), ("-A", 2), ("-B", 2)] {
+            let mut explicit = input.clone();
+            explicit[key] = json!(if key == "context" { 0 } else { 1 });
+            assert_eq!(search(&explicit)["numLines"], expected, "{key}");
+        }
+    }
+
+    #[test]
+    fn given_grep_truncation_when_limited_then_keeps_requested_ends() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let mut input = json!({
+            "path": "Cargo.toml", "pattern": ".", "context": 0,
+            "output_mode": "content", "offset": 1
+        });
+        let search = |input: &serde_json::Value| {
+            let result = registry.execute("grep_search", input).expect("grep");
+            let output: serde_json::Value = serde_json::from_str(&result).unwrap();
+            output["content"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        let lines = search(&input);
+        let n = lines.len();
+        input["limit"] = json!(3);
+        input["truncation"] = json!("tail");
+        assert_eq!(search(&input), lines[n - 3..]);
+        input["truncation"] = json!("both");
+        assert_eq!(search(&input), [&lines[..2], &lines[n - 1..]].concat());
+        input["truncation"] = json!("head");
+        assert_eq!(search(&input), lines[..3]);
+        input["truncation"] = json!("middle");
+        assert!(registry.execute("grep_search", &input).is_err());
+    }
+
+    #[test]
+    fn given_grep_search_when_using_limit_then_caps_content_lines() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        for key in ["head_limit", "limit"] {
+            let input = json!({
+                "path": "Cargo.toml",
+                "pattern": r"^\[",
+                "output_mode": "content",
+                (key): 1
+            });
+            let result = registry.execute("grep_search", &input).expect("grep");
+            let output: serde_json::Value = serde_json::from_str(&result).expect("json");
+            assert_eq!(output["numLines"], 1, "{input}");
+            assert_eq!(output["appliedLimit"], 1, "{input}");
+        }
+    }
+
+    #[test]
+    fn given_grep_search_file_type_then_filters_by_extension() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        for key in ["type", "file_type"] {
+            for (extension, expected) in [("toml", 1), ("rs", 0)] {
+                let input = json!({
+                    "path": "Cargo.toml",
+                    "pattern": r"^\[package\]",
+                    "output_mode": "files_with_matches",
+                    (key): extension
+                });
+                let result = registry.execute("grep_search", &input).expect("grep");
+                let output: serde_json::Value = serde_json::from_str(&result).expect("json");
+                assert_eq!(output["numFiles"], expected, "{input}");
+            }
+        }
+    }
+
+    #[test]
+    fn grep_search_schema_exposes_file_type() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        assert_eq!(
+            spec.input_schema["properties"]["file_type"]["type"],
+            "string"
+        );
+    }
+
+    #[test]
+    fn grep_search_schema_exposes_limit() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        let properties = &spec.input_schema["properties"];
+        assert_eq!(properties["limit"], properties["head_limit"]);
+    }
+
+    #[test]
+    fn grep_search_schema_exposes_case_flags() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "grep_search")
+            .expect("grep_search");
+        for flag in ["-i", "i"] {
+            assert_eq!(spec.input_schema["properties"][flag]["type"], "boolean");
+        }
+    }
+
+    #[test]
+    fn read_file_schema_exposes_selector() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "read_file")
+            .expect("read_file spec");
+        assert_eq!(
+            spec.input_schema["properties"]["selector"],
+            json!({ "type": "string" })
+        );
+        assert!(spec.description.contains("selector"));
+    }
+
+    #[test]
+    fn git_show_supports_patch_stat_metadata_and_rejects_metadata_path() {
+        let _guard = env_guard();
+        let root = temp_path("git-show-format");
+        init_git_repo(&root);
+        commit_file(&root, "README.md", "initial\nupdated\n", "update readme");
+        let previous = std::env::current_dir().expect("cwd");
+        std::env::set_current_dir(&root).expect("set cwd");
+
+        let patch = execute_tool("GitShow", &json!({"commit": "HEAD", "format": "patch"}))
+            .expect("patch git show");
+        let patch: serde_json::Value = serde_json::from_str(&patch).expect("patch json");
+        assert!(patch["output"]
+            .as_str()
+            .expect("patch output")
+            .contains("diff --git"));
+
+        let stat = execute_tool("GitShow", &json!({"commit": "HEAD", "format": "stat"}))
+            .expect("stat git show");
+        let stat: serde_json::Value = serde_json::from_str(&stat).expect("stat json");
+        assert!(stat["output"]
+            .as_str()
+            .expect("stat output")
+            .contains("README.md"));
+
+        let legacy_stat = execute_tool("GitShow", &json!({"commit": "HEAD", "stat": true}))
+            .expect("legacy stat git show");
+        let legacy_stat: serde_json::Value =
+            serde_json::from_str(&legacy_stat).expect("legacy stat json");
+        assert!(legacy_stat["output"]
+            .as_str()
+            .expect("legacy stat output")
+            .contains("README.md"));
+
+        let metadata = execute_tool("GitShow", &json!({"commit": "HEAD", "format": "metadata"}))
+            .expect("metadata git show");
+        let metadata: serde_json::Value = serde_json::from_str(&metadata).expect("metadata json");
+        let metadata_output = metadata["output"].as_str().expect("metadata output");
+        assert!(metadata_output.contains("commit "));
+        assert!(metadata_output.contains("update readme"));
+        assert!(!metadata_output.contains("diff --git"));
+
+        let file_patch = execute_tool(
+            "GitShow",
+            &json!({"commit": "HEAD", "path": "README.md", "format": "patch"}),
+        )
+        .expect("file patch git show");
+        let file_patch: serde_json::Value =
+            serde_json::from_str(&file_patch).expect("file patch json");
+        assert_eq!(
+            file_patch["output"].as_str().expect("file patch output"),
+            "initial\nupdated"
+        );
+
+        let metadata_path = execute_tool(
+            "GitShow",
+            &json!({"commit": "HEAD", "path": "README.md", "format": "metadata"}),
+        )
+        .expect_err("metadata with path should be rejected");
+        assert!(metadata_path.contains("cannot be combined with path"));
+
+        let invalid = execute_tool("GitShow", &json!({"commit": "HEAD", "format": "bogus"}))
+            .expect_err("invalid format should be rejected");
+        assert!(invalid.contains("unknown GitShow format"));
+
+        std::env::set_current_dir(&previous).expect("restore cwd");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn rejects_unknown_tool_names() {
         let error = execute_tool("nope", &json!({})).expect_err("tool should be rejected");
         assert!(error.contains("unsupported tool"));
@@ -6589,7 +7924,7 @@ mod tests {
         fs::create_dir_all(&claw_dir).expect("create .claw dir");
         // Use the actual OS temp dir so the worktree path matches the allowlist
         let tmp_root = std::env::temp_dir().to_str().expect("utf-8").to_string();
-        let settings = format!("{{\"trustedRoots\": [\"{tmp_root}\"]}}");
+        let settings = json!({"trustedRoots": [tmp_root]}).to_string();
         fs::write(claw_dir.join("settings.json"), settings).expect("write settings");
 
         // WorkerCreate with no per-call trusted_roots — config should supply them
@@ -7189,6 +8524,29 @@ mod tests {
     }
 
     #[test]
+    fn allowed_tools_normalize_to_canonical_snake_case_and_aliases_432() {
+        let registry = GlobalToolRegistry::builtin();
+        let allowed = registry
+            .normalize_allowed_tools(&["Read,WebFetch,MCP".to_string()])
+            .expect("aliases and legacy names should normalize")
+            .expect("allow-list should be populated");
+        assert!(allowed.contains("read_file"));
+        assert!(allowed.contains("web_fetch"));
+        assert!(allowed.contains("mcp"));
+        assert!(!allowed.contains("Read"));
+        assert!(!allowed.contains("WebFetch"));
+
+        let canonical = registry.canonical_allowed_tool_names();
+        assert!(canonical.contains(&"web_fetch".to_string()));
+        assert!(canonical.contains(&"todo_write".to_string()));
+        assert!(!canonical.contains(&"WebFetch".to_string()));
+        assert_eq!(
+            registry.allowed_tool_aliases().get("WebFetch"),
+            Some(&"web_fetch".to_string())
+        );
+    }
+
+    #[test]
     fn runtime_tools_extend_registry_definitions_permissions_and_search() {
         let registry = GlobalToolRegistry::builtin()
             .with_runtime_tools(vec![super::RuntimeToolDefinition {
@@ -7524,6 +8882,112 @@ mod tests {
     }
 
     #[test]
+    fn web_search_returns_error_on_non_2xx_response() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let server = TestServer::spawn(Arc::new(|request_line: &str| {
+            assert!(request_line.contains("GET /search?q=test"));
+            // Simulate rate-limited/blocked response (HTTP 429)
+            HttpResponse::html(
+                429,
+                "Too Many Requests",
+                "<html><body>\n                  <p>Too many requests. Please try again later.</p>\n                </body></html>",
+            )
+        }));
+
+        std::env::set_var(
+            "CLAWD_WEB_SEARCH_BASE_URL",
+            format!("http://{}/search", server.addr()),
+        );
+        let error = execute_tool("WebSearch", &json!({ "query": "test" }))
+            .expect_err("non-2xx response should fail");
+        std::env::remove_var("CLAWD_WEB_SEARCH_BASE_URL");
+
+        assert!(error.contains("Web search unavailable"));
+        assert!(error.contains("429"));
+    }
+
+    #[test]
+    fn web_search_rejects_duckduckgo_202_challenge_page() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let server = TestServer::spawn(Arc::new(|request_line: &str| {
+            assert!(request_line.contains("GET /html/?q=challenge "));
+            HttpResponse::html(
+                202,
+                "Accepted",
+                r#"
+                <html><body>
+                  <a href="/html/">DuckDuckGo</a>
+                  <a href="https://duckduckgo.com/">Home</a>
+                  <p>Unfortunately, bots use DuckDuckGo too.</p>
+                </body></html>
+                "#,
+            )
+        }));
+
+        std::env::set_var(
+            "CLAWD_WEB_SEARCH_BASE_URL",
+            format!("http://{}/html/", server.addr()),
+        );
+        let error = execute_tool("WebSearch", &json!({ "query": "challenge" }))
+            .expect_err("a 202 challenge page must not produce results");
+        std::env::remove_var("CLAWD_WEB_SEARCH_BASE_URL");
+
+        assert!(
+            error.contains("Web search unavailable (HTTP 202)"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn web_search_generic_fallback_drops_search_engine_links() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let server = TestServer::spawn(Arc::new(|request_line: &str| {
+            assert!(request_line.contains("GET /search?q=chrome+links "));
+            HttpResponse::html(
+                200,
+                "OK",
+                r#"
+                <html><body>
+                  <a href="/html/">DuckDuckGo</a>
+                  <a href="https://html.duckduckgo.com/html/?q=x">Next page</a>
+                  <a href="https://duckduckgo.com/settings">Settings</a>
+                  <a href="https://docs.rs/serde">Serde Docs</a>
+                  <a href="https://tokio.rs/">Tokio</a>
+                </body></html>
+                "#,
+            )
+        }));
+
+        std::env::set_var(
+            "CLAWD_WEB_SEARCH_BASE_URL",
+            format!("http://{}/search", server.addr()),
+        );
+        let result = execute_tool("WebSearch", &json!({ "query": "chrome links" }))
+            .expect("WebSearch fallback parsing should succeed");
+        std::env::remove_var("CLAWD_WEB_SEARCH_BASE_URL");
+
+        let output: serde_json::Value = serde_json::from_str(&result).expect("valid json");
+        let content = output["results"]
+            .as_array()
+            .expect("results array")
+            .iter()
+            .find_map(|item| item.get("content"))
+            .and_then(serde_json::Value::as_array)
+            .expect("search result block present");
+        let urls: Vec<&str> = content
+            .iter()
+            .map(|hit| hit["url"].as_str().expect("url"))
+            .collect();
+        assert_eq!(urls, ["https://docs.rs/serde", "https://tokio.rs/"]);
+    }
+
+    #[test]
     fn pending_tools_preserve_multiple_streaming_tool_calls_by_index() {
         let mut events = Vec::new();
         let mut pending_tools = BTreeMap::new();
@@ -7711,6 +9175,7 @@ mod tests {
         assert!(output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with("/help/SKILL.md"));
         assert!(output["prompt"]
             .as_str()
@@ -7730,6 +9195,7 @@ mod tests {
         assert!(dollar_output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with("/help/SKILL.md"));
 
         if let Some(home) = original_home {
@@ -7769,6 +9235,7 @@ mod tests {
         assert!(skill_output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with(".claw/skills/plan/SKILL.md"));
 
         let command_result = execute_tool("Skill", &json!({ "skill": "/handoff" }))
@@ -7778,10 +9245,29 @@ mod tests {
         assert!(command_output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with(".claw/commands/handoff.md"));
 
         std::env::set_current_dir(&original_dir).expect("restore cwd");
         fs::remove_dir_all(root).expect("temp project should clean up");
+    }
+
+    #[test]
+    fn skill_frontmatter_values_keep_inner_quotes_and_ignore_the_body() {
+        let contents = "---\nname: \"review-pr\"\ndescription: \"Run 'make check' before review\"\n---\n# Review\n";
+        assert_eq!(parse_skill_name(contents).as_deref(), Some("review-pr"));
+        assert_eq!(
+            parse_skill_description(contents).as_deref(),
+            Some("Run 'make check' before review")
+        );
+        assert_eq!(
+            parse_skill_description("---\ndescription: 'Say \"hi\"'\n---\n").as_deref(),
+            Some("Say \"hi\"")
+        );
+
+        // A "description:" line in the prompt body is not the skill's description.
+        let body_only = "---\nname: notes\n---\n# Notes\ndescription: fill this in per ticket\n";
+        assert_eq!(parse_skill_description(body_only), None);
     }
 
     #[test]
@@ -7816,6 +9302,7 @@ mod tests {
         assert!(output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with(".claude/skills/trace/SKILL.md"));
         assert_eq!(output["description"], "Project-local trace helper");
 
@@ -7878,11 +9365,13 @@ mod tests {
         assert!(omc_output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with(".omc/skills/hud/SKILL.md"));
         assert_eq!(omc_output["description"], "Project-local OMC HUD helper");
         assert!(agents_output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with(".agents/skills/trace/SKILL.md"));
         assert_eq!(
             agents_output["description"],
@@ -7938,6 +9427,7 @@ mod tests {
         assert!(output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with("skills/omc-learned/learned/SKILL.md"));
         assert_eq!(output["description"], "Learned OMC skill");
 
@@ -7997,6 +9487,7 @@ mod tests {
         assert!(direct_skill_output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with("skills/statusline/SKILL.md"));
         assert_eq!(direct_skill_output["description"], "Claude config skill");
 
@@ -8007,6 +9498,7 @@ mod tests {
         assert!(legacy_command_output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with("commands/doctor-check.md"));
         assert_eq!(
             legacy_command_output["description"],
@@ -8064,6 +9556,7 @@ mod tests {
         assert!(output["path"]
             .as_str()
             .expect("path")
+            .replace('\\', "/")
             .ends_with(".claude/commands/team.md"));
         assert_eq!(output["description"], "Legacy team workflow");
 
@@ -8081,6 +9574,15 @@ mod tests {
             None => std::env::remove_var("CODEX_HOME"),
         }
         fs::remove_dir_all(root).expect("temp tree should clean up");
+    }
+
+    #[test]
+    fn given_required_web_fetch_when_searching_then_only_web_fetch_matches() {
+        let registry = GlobalToolRegistry::builtin();
+        let result = registry.search("+web_fetch web_search", 5, None, None);
+        assert_eq!(result.matches, ["WebFetch"]);
+        let incompatible = registry.search("+web_fetch +web_search", 5, None, None);
+        assert!(incompatible.matches.is_empty());
     }
 
     #[test]
@@ -8169,7 +9671,7 @@ mod tests {
             .expect("spawn job should be captured");
         assert_eq!(captured_job.prompt, "Check tests and outstanding work.");
         assert!(captured_job.allowed_tools.contains("read_file"));
-        assert!(!captured_job.allowed_tools.contains("Agent"));
+        assert!(!captured_job.allowed_tools.contains("agent"));
 
         let normalized = execute_tool(
             "Agent",
@@ -8769,7 +10271,7 @@ mod tests {
         let general = allowed_tools_for_subagent("general-purpose");
         assert!(general.contains("bash"));
         assert!(general.contains("write_file"));
-        assert!(!general.contains("Agent"));
+        assert!(!general.contains("agent"));
 
         let explore = allowed_tools_for_subagent("Explore");
         assert!(explore.contains("read_file"));
@@ -8777,13 +10279,13 @@ mod tests {
         assert!(!explore.contains("bash"));
 
         let plan = allowed_tools_for_subagent("Plan");
-        assert!(plan.contains("TodoWrite"));
-        assert!(plan.contains("StructuredOutput"));
-        assert!(!plan.contains("Agent"));
+        assert!(plan.contains("todo_write"));
+        assert!(plan.contains("structured_output"));
+        assert!(!plan.contains("agent"));
 
         let verification = allowed_tools_for_subagent("Verification");
         assert!(verification.contains("bash"));
-        assert!(verification.contains("PowerShell"));
+        assert!(verification.contains("power_shell"));
         assert!(!verification.contains("write_file"));
     }
 
@@ -8804,7 +10306,8 @@ mod tests {
 
         // then: the prompt renders a generic model family identity
         assert!(prompt.contains("Model family: an AI assistant"));
-        assert!(!prompt.contains("Model family: Claude Opus 4.6"));
+        assert!(!prompt.contains("Model family: Claude"));
+        assert!(prompt.contains("Model: openai/gpt-4.1-mini"));
 
         fs::remove_dir_all(root).expect("cleanup temp workspace");
     }
@@ -8979,15 +10482,115 @@ mod tests {
         assert!(deleted_output["cell_type"].is_null());
         assert_eq!(deleted_output["new_source"], "");
 
+        let reinserted = execute_tool(
+            "NotebookEdit",
+            &json!({
+                "notebook_path": path.display().to_string(),
+                "new_source": "print(4)\n",
+                "edit_mode": "insert"
+            }),
+        )
+        .expect("NotebookEdit insert after delete should succeed");
+        let reinserted_output: serde_json::Value = serde_json::from_str(&reinserted).expect("json");
+        assert_eq!(reinserted_output["cell_id"], "cell-4");
+
         let final_notebook: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("read notebook"))
                 .expect("valid notebook json");
         let cells = final_notebook["cells"].as_array().expect("cells array");
-        assert_eq!(cells.len(), 2);
+        assert_eq!(cells.len(), 3);
         assert_eq!(cells[0]["cell_type"], "markdown");
         assert!(cells[0].get("outputs").is_none());
         assert_eq!(cells[1]["cell_type"], "code");
         assert_eq!(cells[1]["source"][0], "print(3)\n");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn notebook_edit_replace_switches_cell_type_and_rejects_unknown_ids() {
+        let path = temp_path("retype.ipynb");
+        std::fs::write(
+            &path,
+            r##"{
+  "cells": [
+    {"cell_type": "markdown", "id": "cell-2", "metadata": {}, "source": ["# title\n"]}
+  ],
+  "metadata": {},
+  "nbformat": 4,
+  "nbformat_minor": 5
+}"##,
+        )
+        .expect("write notebook");
+
+        let kept_type = execute_tool(
+            "NotebookEdit",
+            &json!({
+                "notebook_path": path.display().to_string(),
+                "cell_id": "cell-2",
+                "new_source": "# renamed\n"
+            }),
+        )
+        .expect("NotebookEdit default replace should succeed");
+        let kept_output: serde_json::Value = serde_json::from_str(&kept_type).expect("json");
+        assert_eq!(kept_output["edit_mode"], "replace");
+        assert_eq!(kept_output["cell_type"], "markdown");
+        assert_eq!(kept_output["language"], "python");
+
+        let retyped = execute_tool(
+            "NotebookEdit",
+            &json!({
+                "notebook_path": path.display().to_string(),
+                "cell_id": "cell-2",
+                "new_source": "print(1)\n",
+                "cell_type": "code",
+                "edit_mode": "replace"
+            }),
+        )
+        .expect("NotebookEdit replace to code should succeed");
+        let retyped_output: serde_json::Value = serde_json::from_str(&retyped).expect("json");
+        assert_eq!(retyped_output["cell_type"], "code");
+
+        let inserted = execute_tool(
+            "NotebookEdit",
+            &json!({
+                "notebook_path": path.display().to_string(),
+                "new_source": "print(2)\n",
+                "edit_mode": "insert"
+            }),
+        )
+        .expect("NotebookEdit insert should succeed");
+        let inserted_output: serde_json::Value = serde_json::from_str(&inserted).expect("json");
+        assert_eq!(inserted_output["cell_id"], "cell-3");
+
+        let before_missing = std::fs::read_to_string(&path).expect("read notebook");
+        let missing = execute_tool(
+            "NotebookEdit",
+            &json!({
+                "notebook_path": path.display().to_string(),
+                "cell_id": "missing",
+                "new_source": "print(3)\n",
+                "edit_mode": "replace"
+            }),
+        )
+        .expect_err("unknown cell id should fail");
+        assert!(missing.contains("Cell id not found: missing"));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read notebook"),
+            before_missing
+        );
+
+        let final_notebook: serde_json::Value =
+            serde_json::from_str(&before_missing).expect("valid notebook json");
+        let cells = final_notebook["cells"].as_array().expect("cells array");
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0]["cell_type"], "code");
+        assert_eq!(cells[0]["source"], json!(["print(1)\n"]));
+        assert_eq!(cells[0]["outputs"], json!([]));
+        assert_eq!(
+            cells[0].get("execution_count"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(cells[1]["id"], "cell-3");
         let _ = std::fs::remove_file(path);
     }
 
@@ -9174,6 +10777,31 @@ mod tests {
     }
 
     #[test]
+    fn edit_file_schema_exposes_documented_fields() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "edit_file")
+            .expect("edit_file");
+        assert_eq!(spec.input_schema["properties"]["all"]["type"], "boolean");
+        for field in ["old_text", "new_text"] {
+            assert_eq!(spec.input_schema["properties"][field]["type"], "string");
+        }
+        assert_eq!(spec.input_schema["required"], json!(["path"]));
+    }
+
+    #[test]
+    fn edit_file_rejects_missing_or_duplicate_text_fields() {
+        for input in [
+            json!({"path": "file", "old_text": "a"}),
+            json!({"path": "file", "new_text": "b"}),
+            json!({"path": "file", "old_text": "a", "old_string": "c", "new_text": "b"}),
+            json!({"path": "file", "old_text": "a", "new_string": "c", "new_text": "b"}),
+        ] {
+            assert!(serde_json::from_value::<super::EditFileInput>(input).is_err());
+        }
+    }
+
+    #[test]
     fn file_tools_cover_read_write_and_edit_behaviors() {
         let _guard = env_lock()
             .lock()
@@ -9245,26 +10873,42 @@ mod tests {
         );
 
         execute_tool(
-            "write_file",
-            &json!({ "path": "nested/demo.txt", "content": "alpha\nbeta\nalpha\n" }),
-        )
-        .expect("reset file");
-        let edit_all = execute_tool(
             "edit_file",
-            &json!({
-                "path": "nested/demo.txt",
-                "old_string": "alpha",
-                "new_string": "omega",
-                "replace_all": true
-            }),
+            &json!({ "path": "nested/demo.txt", "old_text": "omega", "new_text": "alpha", "all": true }),
         )
-        .expect("replace all should succeed");
-        let edit_all_output: serde_json::Value = serde_json::from_str(&edit_all).expect("json");
-        assert_eq!(edit_all_output["replaceAll"], true);
+        .expect("documented edit fields should succeed");
         assert_eq!(
             fs::read_to_string(root.join("nested/demo.txt")).expect("read file"),
-            "omega\nbeta\nomega\n"
+            "alpha\nbeta\ngamma\n"
         );
+
+        for (flag, replace_all) in [("all", false), ("replace_all", true), ("all", true)] {
+            execute_tool(
+                "write_file",
+                &json!({ "path": "nested/demo.txt", "content": "alpha\nbeta\nalpha\n" }),
+            )
+            .expect("reset file");
+            let edit_all = execute_tool(
+                "edit_file",
+                &json!({
+                    "path": "nested/demo.txt",
+                    "old_string": "alpha",
+                    "new_string": "omega",
+                    (flag): replace_all
+                }),
+            )
+            .expect("edit with explicit flag should succeed");
+            let edit_all_output: serde_json::Value = serde_json::from_str(&edit_all).expect("json");
+            assert_eq!(edit_all_output["replaceAll"], replace_all);
+            assert_eq!(
+                fs::read_to_string(root.join("nested/demo.txt")).expect("read file"),
+                if replace_all {
+                    "omega\nbeta\nomega\n"
+                } else {
+                    "omega\nbeta\nalpha\n"
+                }
+            );
+        }
 
         let edit_same = execute_tool(
             "edit_file",
@@ -9282,6 +10926,115 @@ mod tests {
 
         std::env::set_current_dir(&original_dir).expect("restore cwd");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn given_glob_search_paths_then_limit_applies_to_unique_matches() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let search = |limit| {
+            let input = json!({"paths": ["Cargo.toml", "src/{lib,missing}.rs", "src/lib.rs"], "limit": limit});
+            serde_json::from_str::<serde_json::Value>(&execute_tool("glob_search", &input).unwrap())
+                .unwrap()
+        };
+        let exact = search(2);
+        assert_eq!(exact["numFiles"], 2);
+        assert_eq!(exact["truncated"], false);
+        let capped = search(1);
+        assert_eq!(capped["numFiles"], 1);
+        assert_eq!(capped["truncated"], true);
+        for input in [
+            json!({"paths": []}),
+            json!({"paths": ["Cargo.toml", ""]}),
+            json!({"pattern": "*.rs", "paths": ["Cargo.toml"]}),
+            json!({"paths": ["Cargo.toml", "../*/Cargo.toml"]}),
+        ] {
+            assert!(execute_tool("glob_search", &input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn given_glob_search_schema_then_limit_is_a_positive_integer() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "glob_search")
+            .unwrap();
+        let limit = &spec.input_schema["properties"]["limit"];
+        assert_eq!(limit["type"], "integer");
+        assert_eq!(limit["minimum"], 1);
+    }
+
+    #[test]
+    fn given_glob_search_limit_then_only_omitted_matches_signal_truncation() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = std::env::current_dir()
+            .unwrap()
+            .join(temp_path("glob-limit").file_name().unwrap());
+        fs::create_dir(&path).unwrap();
+        for i in 0..101 {
+            fs::write(path.join(format!("{i}.rs")), "").unwrap();
+        }
+        let search = |limit| {
+            let input = json!({"pattern": "*.rs", "path": path, "limit": limit});
+            execute_tool("glob_search", &input)
+        };
+        let limited: serde_json::Value = serde_json::from_str(&search(1).unwrap()).unwrap();
+        let exact: serde_json::Value = serde_json::from_str(&search(101).unwrap()).unwrap();
+        let invalid = search(0);
+        fs::remove_dir_all(path).unwrap();
+        assert_eq!(limited["numFiles"], 1);
+        assert_eq!(limited["filenames"].as_array().unwrap().len(), 1);
+        assert_eq!(limited["truncated"], true);
+        assert_eq!(exact["numFiles"], 101);
+        assert_eq!(exact["truncated"], false);
+        assert!(invalid.is_err());
+    }
+
+    #[test]
+    fn given_glob_search_schema_then_hidden_is_optional_boolean() {
+        let spec = mvp_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "glob_search")
+            .expect("glob_search");
+        assert_eq!(spec.input_schema["properties"]["hidden"]["type"], "boolean");
+        assert!(spec.input_schema.get("required").is_none());
+        let paths = &spec.input_schema["properties"]["paths"];
+        assert_eq!(paths["type"], "array");
+        assert_eq!(paths["items"]["type"], "string");
+        assert_eq!(paths["minItems"], 1);
+    }
+
+    #[test]
+    fn given_hidden_entries_when_glob_search_then_hidden_controls_traversal() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = std::env::current_dir()
+            .unwrap()
+            .join(temp_path("hidden").file_name().unwrap());
+        fs::create_dir_all(path.join(".private")).unwrap();
+        for name in ["visible.rs", ".hidden.rs", ".private/nested.rs"] {
+            fs::write(path.join(name), "").unwrap();
+        }
+        let search = |input| {
+            let result = execute_tool("glob_search", &input).unwrap();
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()
+        };
+        let mut input = json!({"pattern": "**/*.rs", "path": path});
+        assert_eq!(search(input.clone())["numFiles"], 3);
+        input["hidden"] = json!(true);
+        assert_eq!(search(input.clone())["numFiles"], 3);
+        input["hidden"] = json!(false);
+        let filtered = search(input);
+        fs::remove_dir_all(path).unwrap();
+        assert_eq!(filtered["numFiles"], 1);
+        assert!(filtered["filenames"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("visible.rs"));
     }
 
     #[test]
@@ -9308,6 +11061,7 @@ mod tests {
         assert!(globbed_output["filenames"][0]
             .as_str()
             .expect("filename")
+            .replace('\\', "/")
             .ends_with("nested/lib.rs"));
 
         let glob_error = execute_tool("glob_search", &json!({ "pattern": "[" }))
@@ -9321,6 +11075,7 @@ mod tests {
                 "path": "nested",
                 "glob": "*.rs",
                 "output_mode": "content",
+                "context": 0,
                 "-n": true,
                 "head_limit": 1,
                 "offset": 1
@@ -9748,6 +11503,26 @@ mod tests {
     }
 
     #[test]
+    fn powershell_path_lookup_ignores_unicode_lowercase_length_changes() {
+        // `İ` is 2 bytes but lowercases to 3, so a lowercased copy of the command
+        // used to put `-path` later than it is in the original string and the
+        // parent-directory path after it was cut down to `./secret`.
+        let command = "Get-Content \u{130}\u{130} -Path ../secret";
+        assert_eq!(
+            super::extract_powershell_path(command).as_deref(),
+            Some("../secret")
+        );
+        assert_eq!(
+            super::classify_powershell_permission(command),
+            PermissionMode::DangerFullAccess
+        );
+        assert_eq!(
+            super::classify_powershell_permission("Get-Content notes.txt -Path docs/readme.md"),
+            PermissionMode::WorkspaceWrite
+        );
+    }
+
+    #[test]
     fn powershell_runs_via_stub_shell() {
         let _guard = env_lock()
             .lock()
@@ -9760,7 +11535,14 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("create dir");
-        let script = dir.join("pwsh");
+        let script = dir.join(if cfg!(windows) { "pwsh.cmd" } else { "pwsh" });
+        #[cfg(windows)]
+        std::fs::write(
+            &script,
+            "@echo off\r\n<nul set /p \"=pwsh:%~4\"\r\nexit /b 0\r\n",
+        )
+        .expect("write Windows shell stub");
+        #[cfg(unix)]
         std::fs::write(
             &script,
             r#"#!/bin/sh
@@ -9770,13 +11552,15 @@ printf 'pwsh:%s' "$1"
 "#,
         )
         .expect("write script");
-        std::process::Command::new("/bin/chmod")
-            .arg("+x")
-            .arg(&script)
-            .status()
-            .expect("chmod");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("make shell stub executable");
+        }
         let original_path = std::env::var("PATH").unwrap_or_default();
-        std::env::set_var("PATH", format!("{}:{}", dir.display(), original_path));
+        let paths = std::iter::once(dir.clone()).chain(std::env::split_paths(&original_path));
+        std::env::set_var("PATH", std::env::join_paths(paths).expect("fixture PATH"));
 
         let result = execute_tool(
             "PowerShell",
@@ -9865,6 +11649,26 @@ printf 'pwsh:%s' "$1"
             err.contains("current mode is 'read-only'"),
             "should cite active mode: {err}"
         );
+    }
+
+    #[test]
+    fn given_workspace_write_enforcer_when_web_tools_then_denied() {
+        let registry = workspace_write_registry();
+        for (tool, input) in [
+            (
+                "WebFetch",
+                json!({"url":"https://example.com", "prompt":"summarize"}),
+            ),
+            ("WebSearch", json!({"query":"rust language"})),
+        ] {
+            let err = registry
+                .execute(tool, &input)
+                .expect_err("network tools should require explicit full access");
+            assert!(
+                err.contains("requires 'danger-full-access'"),
+                "{tool} should require elevated mode: {err}"
+            );
+        }
     }
 
     #[test]
@@ -9972,6 +11776,151 @@ printf 'pwsh:%s' "$1"
 
         std::env::set_current_dir(&original_dir).expect("restore cwd");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn given_read_file_max_summary_bytes_then_cap_page_at_utf8_boundary() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        use std::io::Write as _;
+        let path = format!("read-byte-budget-{}.txt", std::process::id());
+        fs::File::create_new(&path)
+            .unwrap()
+            .write_all("skip\nab\néx\nlast".as_bytes())
+            .unwrap();
+        let read = |offset: usize, bytes: usize, selector: Option<&str>| {
+            registry.execute(
+                "read_file",
+                &json!({"path": path, "offset": offset, "limit": 2, "maxSummaryBytes": bytes, "selector": selector}),
+            )
+        };
+        let outputs = [(1, 1), (1, 2), (1, 4), (1, 5), (1, 6), (2, 1)].map(|(offset, bytes)| {
+            serde_json::from_str::<serde_json::Value>(&read(offset, bytes, None).unwrap()).unwrap()
+        });
+        let raw = read(1, 1, Some(":raw")).unwrap();
+        let zero = read(1, 0, None);
+        fs::remove_file(path).unwrap();
+        for (output, (content, lines, resume)) in outputs.iter().zip([
+            ("a", 1, 2),
+            ("ab", 1, 3),
+            ("ab\n", 1, 3),
+            ("ab\né", 2, 3),
+            ("ab\néx", 2, 0),
+            ("", 0, 3),
+        ]) {
+            assert_eq!(output["file"]["content"], content);
+            assert_eq!(output["file"]["numLines"], lines);
+            assert_eq!(output["file"]["totalLines"], 4);
+            if resume == 0 {
+                assert!(output["file"].get("truncatedBy").unwrap().is_null());
+                assert!(output.get("truncationFooter").is_none());
+            } else {
+                assert_eq!(output["file"]["truncatedBy"], "bytes");
+                assert!(output["truncationFooter"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("\":{resume}\"")));
+            }
+        }
+        assert!(raw.contains("last"));
+        assert!(zero.is_err());
+    }
+
+    #[test]
+    fn given_read_file_max_summary_lines_then_cap_paginated_reads() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = read_only_registry();
+        let read = |offset: usize, limit: Option<usize>| {
+            let result = registry.execute(
+                "read_file",
+                &json!({"path": "Cargo.toml", "offset": offset, "limit": limit, "maxSummaryLines": 2}),
+            ).unwrap();
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()
+        };
+        let source = fs::read_to_string("Cargo.toml").unwrap();
+        assert!(registry
+            .execute(
+                "read_file",
+                &json!({"path": "Cargo.toml", "maxSummaryLines": 0})
+            )
+            .is_err());
+        let total = source.lines().count();
+        let footer =
+            format!("[Showing lines 2-3 of {total}; re-read with selector \":4\" to continue]");
+        for (limit, count, hint) in [
+            (None, 2, Some(footer.as_str())),
+            (Some(4), 2, Some(footer.as_str())),
+            (Some(2), 2, None),
+            (Some(1), 1, None),
+        ] {
+            let output = read(1, limit);
+            assert_eq!(
+                output["file"].get("truncatedBy"),
+                Some(&json!(hint.map(|_| "lines")))
+            );
+            assert_eq!(output["truncationFooter"].as_str(), hint);
+            assert_eq!(
+                output["file"]["content"],
+                source
+                    .lines()
+                    .skip(1)
+                    .take(count)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            assert_eq!(output["file"]["totalLines"], total);
+        }
+        assert!(read(total - 2, None).get("truncationFooter").is_none());
+    }
+
+    #[test]
+    fn given_read_only_enforcer_when_read_file_with_selector_then_succeeds() {
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = temp_path("perm-read-selector");
+        fs::create_dir_all(&root).expect("create root");
+        let file = root.join("multi-line.txt");
+        let source = "line1\r\nline2\nline3\r\nline4\nline5\n";
+        fs::write(&file, source).expect("write test file");
+        let original_dir = std::env::current_dir().expect("cwd");
+        std::env::set_current_dir(&root).expect("set cwd");
+
+        let registry = read_only_registry();
+        let read = |selector: &str| {
+            registry.execute(
+                "read_file",
+                &json!({"path": file, "selector": selector, "offset": 4, "limit": 1, "maxSummaryLines": 1}),
+            )
+        };
+        let cases = [
+            ("2", "line2"),
+            ("2-4", "line2\nline3\nline4"),
+            (":2-4", "line2\nline3\nline4"),
+            (":2+3", "line2\nline3\nline4"),
+            (":2-3,5-5", "line2\nline3\nline5"),
+            ("5,2-3,3,99", "line2\nline3\nline5"),
+            (":2", "line2\nline3\nline4\nline5"),
+            ("raw", source),
+            (":raw", source),
+        ];
+        let results = cases.map(|(selector, expected)| (selector, expected, read(selector)));
+        let invalid = [":", ":0"].map(read);
+        std::env::set_current_dir(&original_dir).expect("restore cwd");
+        let _ = fs::remove_dir_all(root);
+
+        for (selector, expected, result) in results {
+            let output: serde_json::Value =
+                serde_json::from_str(&result.expect(selector)).expect("json");
+            assert_eq!(output["file"]["content"], expected, "{selector}");
+            assert!(output["file"].get("truncatedBy").unwrap().is_null());
+            assert!(output.get("truncationFooter").is_none(), "{selector}");
+        }
+        assert!(invalid.iter().all(Result::is_err));
     }
 
     #[test]
@@ -10302,5 +12251,246 @@ printf 'pwsh:%s' "$1"
             )
             .into_bytes()
         }
+    }
+    fn tool_result_message(id: &str) -> runtime::ConversationMessage {
+        ConversationMessage::tool_result(id, "bash", "ok", false)
+    }
+
+    #[test]
+    fn subagent_parallel_tool_results_share_one_message() {
+        let messages = vec![
+            ConversationMessage::user_text("go"),
+            ConversationMessage::assistant(vec![
+                ContentBlock::ToolUse {
+                    id: "tool-1".to_string(),
+                    name: "bash".to_string(),
+                    input: "{\"command\":\"pwd\"}".to_string(),
+                },
+                ContentBlock::ToolUse {
+                    id: "tool-2".to_string(),
+                    name: "bash".to_string(),
+                    input: "{\"command\":\"ls\"}".to_string(),
+                },
+            ]),
+            tool_result_message("tool-1"),
+            tool_result_message("tool-2"),
+        ];
+
+        let converted = super::convert_messages(&messages);
+
+        assert_eq!(converted.len(), 3, "converted: {converted:?}");
+        let answered = converted[2]
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                InputContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(answered, vec!["tool-1", "tool-2"]);
+    }
+
+    #[test]
+    fn subagent_merge_requires_both_sides_to_be_tool_results() {
+        let merged = absorb_tool_result_message(
+            vec![InputMessage {
+                role: "user".to_string(),
+                content: vec![InputContentBlock::ToolResult {
+                    tool_use_id: "tool-1".to_string(),
+                    content: vec![api::ToolResultContentBlock::Text {
+                        text: "ok".to_string(),
+                    }],
+                    is_error: false,
+                }],
+            }],
+            convert_message(&ConversationMessage::assistant(vec![ContentBlock::Text {
+                text: "done".to_string(),
+            }]))
+            .expect("assistant reply converts"),
+        );
+
+        assert_eq!(
+            merged.len(),
+            2,
+            "the reply after a tool result must stay its own message: {merged:?}"
+        );
+        assert_eq!(merged[1].role, "assistant");
+    }
+
+    #[test]
+    fn subagent_wire_request_pairs_parallel_tool_results() {
+        // The subagent path reaches `convert_messages` only through
+        // `ProviderRuntimeClient::stream`, and that conversion is private, so the
+        // contract has to be checked on the bytes that leave the process: drive the
+        // client against the mock service and assert on the captured body.
+        let _lock = env_guard();
+        // The service must keep serving while this thread blocks inside
+        // `stream()`, so its runtime needs worker threads rather than
+        // `new_current_thread`.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("mock runtime");
+        let server = runtime
+            .block_on(mock_anthropic_service::MockAnthropicService::spawn())
+            .expect("mock service should start");
+
+        // Point the client at the mock: the base URL and both credential variables
+        // are read from the process environment, and this developer shell sets
+        // ANTHROPIC_BASE_URL, so restore whatever was there before.
+        let original_key = std::env::var_os("ANTHROPIC_API_KEY");
+        let original_token = std::env::var_os("ANTHROPIC_AUTH_TOKEN");
+        let original_base = std::env::var_os("ANTHROPIC_BASE_URL");
+        std::env::set_var("ANTHROPIC_API_KEY", "tools-wire-test-key");
+        std::env::remove_var("ANTHROPIC_AUTH_TOKEN");
+        std::env::set_var("ANTHROPIC_BASE_URL", server.base_url());
+        let restore = || {
+            for (key, value) in [
+                ("ANTHROPIC_API_KEY", original_key.clone()),
+                ("ANTHROPIC_AUTH_TOKEN", original_token.clone()),
+                ("ANTHROPIC_BASE_URL", original_base.clone()),
+            ] {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        };
+
+        // A turn whose two tool calls already have results: this is exactly the
+        // history `convert_messages` used to split into two wire messages.
+        let messages = vec![
+            ConversationMessage::user_text(format!(
+                "{}multi_tool_turn_roundtrip",
+                mock_anthropic_service::SCENARIO_PREFIX
+            )),
+            ConversationMessage::assistant(vec![
+                ContentBlock::ToolUse {
+                    id: "toolu_multi_read".to_string(),
+                    name: "read_file".to_string(),
+                    input: r#"{"path":"fixture.txt"}"#.to_string(),
+                },
+                ContentBlock::ToolUse {
+                    id: "toolu_multi_grep".to_string(),
+                    name: "grep_search".to_string(),
+                    input: r#"{"pattern":"parity","path":"fixture.txt"}"#.to_string(),
+                },
+            ]),
+            ConversationMessage::tool_result(
+                "toolu_multi_read",
+                "read_file",
+                "alpha parity",
+                false,
+            ),
+            ConversationMessage::tool_result("toolu_multi_grep", "grep_search", "2", false),
+        ];
+
+        let mut client = ProviderRuntimeClient::new_with_fallback_config(
+            "sonnet".to_string(),
+            BTreeSet::from(["read_file".to_string(), "grep_search".to_string()]),
+            &ProviderFallbackConfig::default(),
+        )
+        .expect("provider client");
+        let _ = client.stream(ApiRequest {
+            system_prompt: Vec::new(),
+            messages,
+        });
+
+        let captured = runtime.block_on(server.captured_requests());
+        restore();
+        drop(runtime);
+        let captured = captured
+            .iter()
+            .filter(|request| request.path == "/v1/messages")
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            captured.len(),
+            1,
+            "one message request should leave the client"
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(&captured[0].raw_body).expect("request body is json");
+        let wire = body["messages"].as_array().expect("messages array");
+
+        // The two tool results must share one user message: pairing requires every
+        // tool_use of an assistant turn to be answered in the message right after it.
+        let result_messages = wire
+            .iter()
+            .filter(|message| {
+                message["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
+            })
+            .count();
+        assert_eq!(result_messages, 1, "wire body: {body}");
+        let call_messages = wire
+            .iter()
+            .filter(|message| {
+                message["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_use"))
+            })
+            .count();
+        assert_eq!(call_messages, 1, "wire body: {body}");
+
+        let answered = wire
+            .iter()
+            .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+            .filter(|block| block["type"] == "tool_result")
+            .filter_map(|block| block["tool_use_id"].as_str().map(ToString::to_string))
+            .collect::<Vec<_>>();
+        assert_eq!(answered, vec!["toolu_multi_read", "toolu_multi_grep"]);
+    }
+
+    #[test]
+    fn remote_trigger_truncates_multibyte_char_at_boundary() {
+        // Client::new reads proxy settings. Serialize with the other HTTP tests
+        // so process environment changes cannot overlap client initialization.
+        let _guard = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        // This test verifies that run_remote_trigger safely truncates a body
+        // when a multibyte UTF-8 character spans the 8192-byte boundary.
+        // Without the char_boundary check, &body[..8192] would panic.
+        let server = TestServer::spawn(Arc::new(|_request| {
+            // Create a body that's >8192 bytes with a 4-byte character (🦀) at byte 8192.
+            // Strategy: fill with ASCII to reach byte 8189, then place the 4-byte crab emoji
+            // so that byte 8192 falls in the middle of it.
+            let mut body = String::new();
+            // 8189 ASCII 'a' characters = 8189 bytes
+            for _ in 0..8189 {
+                body.push('a');
+            }
+            // Crab emoji (🦀) is 4 bytes in UTF-8: F0 9F A6 80
+            // Placing it now puts byte 8192 inside it (byte 8189+3=8192 is the 4th byte of the emoji)
+            body.push('\u{1F980}');
+            // Add more content to make it clear we truncated
+            body.push_str("extra_content_after_boundary");
+
+            HttpResponse::text(200, "OK", &body)
+        }));
+
+        let input = json!({
+            "url": format!("http://{}/test", server.addr()),
+            "method": "GET"
+        });
+
+        // This should not panic on the current head (with char_boundary check).
+        // On main (with &body[..8192]), this would panic because byte 8192
+        // is in the middle of the 4-byte crab emoji.
+        let result = execute_tool("RemoteTrigger", &input).expect("tool should succeed");
+        let output: serde_json::Value =
+            serde_json::from_str(&result).expect("result should be valid JSON");
+
+        // Verify the response was truncated
+        let body = output["body"].as_str().expect("body should be string");
+        assert!(body.contains("[response truncated"));
+        // The body should not contain the full extra_content_after_boundary
+        assert!(!body.contains("extra_content_after_boundary"));
+        // The truncation should have left us with valid UTF-8 (no partial emoji)
+        let _ = body.to_string(); // This validates it's valid Rust string (which is valid UTF-8)
     }
 }
