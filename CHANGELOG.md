@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.124] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown only lets a list item interrupt an open paragraph when CommonMark allows it (non-blank item; ordered list starts at 1), matching one-shot rendering (#3703)
+
+## [0.1.123] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown only closes a fenced code block when the closing fence line has only ASCII spaces after the marker (a trailing tab keeps the fence open), matching one-shot rendering (#3701)
+
+## [0.1.122] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown treats GFM tables inside blockquotes as block content so a following indented code block stays intact, matching one-shot rendering (#3699)
+
+## [0.1.121] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown keeps an indented code block following a blockquote containing a fenced code or HTML block intact, matching one-shot rendering (#3697)
+
+## [0.1.120] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown keeps multi-line link reference definitions and their indented continuation lines in the same block as one-shot rendering (#3695)
+
+## [0.1.119] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown ends an HTML block opened inside a definition-list item when the definition-list container ends, matching one-shot rendering (#3693)
+
+## [0.1.118] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown ends a fenced code block nested in a definition-list item when the definition-list container ends, matching one-shot rendering (#3691)
+
 ## [0.1.117] - 2026-12-17
 
 ### Fixed
