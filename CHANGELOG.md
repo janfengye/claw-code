@@ -5,6 +5,72 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.103] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown definition fences now stay paired in terminal output (#3660)
+
+## [0.1.102] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown list fences now stay paired in terminal output (#3658)
+
+## [0.1.101] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown fenced code blocks now stay inside definition lists in terminal output (#3656)
+
+## [0.1.100] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown indented code blocks now stay intact after blockquotes in terminal output (#3654)
+
+## [0.1.99] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown indented code blocks now stay intact in terminal output (#3652)
+
+## [0.1.98] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown ordered lists now keep numbering across lazy continuations in terminal output (#3650)
+
+## [0.1.97] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown loose definition lists now stay attached in terminal output (#3648)
+
+## [0.1.96] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown paragraphs now keep inline HTML tags literal in terminal output (#3646)
+
+## [0.1.95] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown complete-tag HTML blocks are now kept literal in terminal output (#3644)
+
+## [0.1.94] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown definition lists now stay inside streamed Markdown lists in terminal output (#3641)
+
+## [0.1.93] - 2026-12-16
+
+### Fixed
+
+- Streamed Markdown block-tag HTML blocks are now kept literal in terminal output (#3639)
+
 ## [0.1.92] - 2026-12-16
 
 ### Fixed
