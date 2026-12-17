@@ -5,6 +5,60 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.117] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown resolves forward link references whose definition spans multiple lines (URL on the next line), matching one-shot rendering (#3689)
+
+## [0.1.116] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown ends an open list container before an unindented HTML block so a following indented fenced code block stays intact, matching one-shot rendering (#3687)
+
+## [0.1.115] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown ends a fenced code block nested in a list when the list container ends, matching one-shot rendering (#3685)
+
+## [0.1.114] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown matches raw HTML end tags case-sensitively (`</script>`, `</pre>`, `</style>`, `</textarea>`) like pulldown-cmark, so streaming matches one-shot rendering (#3683)
+
+## [0.1.113] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown treats only ASCII Markdown whitespace as blank, so lines holding Unicode spaces like U+00A0/U+3000 remain prose content and match one-shot rendering (#3681)
+
+## [0.1.112] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown now resolves reference links whose definitions arrive in later chunks (bounded deferral up to the next block boundary or 2 KiB), matching one-shot rendering (#3678)
+
+## [0.1.111] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown preserves trailing horizontal whitespace at chunk boundaries until the next block, matching one-shot rendering (#3676)
+
+## [0.1.110] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown keeps an indented code block after an empty footnote definition opener intact across blank lines, matching one-shot rendering (#3674)
+
+## [0.1.109] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown display-math blocks (`$$`) no longer keep extra spacing from delimiter newlines and match one-shot rendering (#3672)
+
 ## [0.1.108] - 2026-12-17
 
 ### Fixed
