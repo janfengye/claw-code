@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.108] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown HTML blocks opened inside a list item now close when the list container ends, so following top-level HTML blocks render whole (#3670)
+
+## [0.1.107] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown keeps YAML/plus metadata blocks (including blank lines inside them) in one piece matching one-shot rendering (#3668)
+
+## [0.1.106] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown no longer treats a blockquote lazy continuation followed by an HTML-looking line as an HTML block that splits a fenced code block (#3666)
+
+## [0.1.105] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown no longer treats a following `: def` line as a definition-list continuation after hidden blocks like HTML comments or empty blockquotes (#3664)
+
+## [0.1.104] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown container fences now stay paired in terminal output (#3662)
+
 ## [0.1.103] - 2026-12-16
 
 ### Fixed
