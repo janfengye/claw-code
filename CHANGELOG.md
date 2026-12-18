@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.131] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now matches one-shot rendering when a metadata block followed a blockquote paragraph, keeping the separator newline correct instead of adding an extra blank line (#3717)
+
+## [0.1.130] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now resolves a `[ref]` forward link correctly when a thematic break and whitespace-only line precede its definition instead of emitting the literal reference (#3715)
+
+## [0.1.129] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now matches one-shot rendering when a code fence follows a colon paragraph (definition-list marker) that previously leaked the fence close early (#3713)
+
+## [0.1.128] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now matches one-shot block boundaries for lazy blockquote continuation where an unquoted list marker ends the quote, and for table header cell counts with escaped pipes or empty header cells (#3711)
+
+## [0.1.127] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown keeps an ordered list item that follows a definition list at block-start semantics, so numbering matches one-shot rendering (#3709)
+
+## [0.1.126] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown no longer leaks an indented `[^1]:` footnote definition as visible text when it follows a `[ref]:` link definition (#3707)
+
+## [0.1.125] - 2026-12-17
+
+### Fixed
+
+- Streamed Markdown recognizes block starts after GFM tables, so list items that cannot interrupt a paragraph still start a new block after a table, matching one-shot rendering (#3705)
+
 ## [0.1.124] - 2026-12-17
 
 ### Fixed
