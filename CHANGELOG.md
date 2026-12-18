@@ -5,6 +5,60 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.140] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now keeps an HTML block after a reference definition intact instead of inserting extra blank lines, matching one-shot rendering (#3735)
+
+## [0.1.139] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now keeps an HTML block like </pre> right after an empty list item intact instead of inserting an extra blank line, matching one-shot rendering (#3733)
+
+## [0.1.138] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown no longer treats a [ref]: reference definition as a definition-list term, so a following fenced code block inside a definition list stays intact, matching one-shot rendering (#3731)
+
+## [0.1.137] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now recognizes list markers that close a preceding list container (for example 2) two after an indented 1. item) so following code fences stay intact, matching one-shot rendering (#3729)
+
+## [0.1.136] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now closes an empty list item before a following code fence so the fence stays outside the item, matching one-shot rendering (#3727)
+
+## [0.1.135] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now correctly resolves a [ref] link that follows a definition-list continuation instead of printing it literally, matching one-shot rendering (#3725)
+
+## [0.1.134] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now preserves runs of blank lines between blocks after a reference definition instead of collapsing them into one, matching one-shot rendering (#3723)
+
+## [0.1.133] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now preserves the leading blank line after a `[ref]:` reference definition when the following blank line is indented with a tab, matching one-shot rendering (#3721)
+
+## [0.1.132] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now resolves a forward `[ref]` link correctly when an indented paragraph continuation line and a whitespace-only line precede its definition, matching one-shot rendering (#3719)
+
 ## [0.1.131] - 2026-12-18
 
 ### Fixed
