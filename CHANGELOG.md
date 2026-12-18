@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.145] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now closes nested list items by content indent in stream boundaries so code fences nested in list items stay intact, matching one-shot rendering (#3747)
+
+## [0.1.144] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now keeps a fenced code block nested inside a definition list intact instead of closing it early, matching one-shot rendering (#3745)
+
+## [0.1.143] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now keeps a definition-list item after a tab-only line following an indented code line, matching one-shot rendering (#3742)
+
+## [0.1.142] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now resolves a forward [ref] link after an indented paragraph line instead of printing it literally, matching one-shot rendering (#3740)
+
+## [0.1.141] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now resolves a forward [ref] link in a paragraph when its definition follows a fenced code block, matching one-shot rendering (#3738)
+
 ## [0.1.140] - 2026-12-18
 
 ### Fixed
