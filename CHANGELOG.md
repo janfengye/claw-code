@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.165] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now preserves whitespace-only lines so footnote/definition continuations render the same as one-shot output (#3792)
+
+## [0.1.164] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps metadata blocks after reference definitions so thematic breaks render the same as one-shot output (#3789)
+
+## [0.1.163] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps list indented paragraphs in container fences so closing fences render the same as one-shot output (#3787)
+
+## [0.1.162] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps metadata with an empty footnote definition before a list so list items render the same as one-shot output (#3785)
+
+## [0.1.161] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps definition-list continuations after code blocks so repeated definition items render the same as one-shot output (#3783)
+
 ## [0.1.160] - 2026-12-19
 
 ### Fixed
