@@ -5,6 +5,54 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.153] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now ends a list before a footnote definition block so a following fence renders the same as one-shot output (#3766)
+
+## [0.1.152] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps a definition-list code fence inside its container so a following top-level line is not enclosed in the fence, matching one-shot rendering (#3764)
+
+## [0.1.151] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps an indented list item after an empty list item and whitespace-only line in the same list with continued numbering, matching one-shot rendering (#3762)
+
+## [0.1.150] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now resolves forward reference links after blockquote and fence blocks instead of printing them literally, matching one-shot rendering (#3758)
+
+## [0.1.149] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps nested code-fence headers in HTML blocks intact and releases the stream hold when a stray unclosed fence container ends, matching one-shot rendering (#3757)
+
+## [0.1.148] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps ordered list numbering across an empty list item followed by a whitespace-only line, matching one-shot rendering (#3755)
+
+## [0.1.147] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now closes empty list items on blank lines in stream boundaries so a fenced code block nested in a list item is not closed early, matching one-shot rendering (#3753)
+
+## [0.1.146] - 2026-12-18
+
+### Fixed
+
+- Streamed Markdown now keeps a metadata block attached to the block that follows reference definitions instead of inserting an extra blank line, matching one-shot rendering (#3751)
+
 ## [0.1.145] - 2026-12-18
 
 ### Fixed
