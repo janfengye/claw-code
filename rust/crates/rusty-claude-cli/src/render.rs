@@ -2122,6 +2122,22 @@ fn find_stream_safe_boundary_with_term(
             }
         }
 
+        // Indented code lines are literal content: do not let block
+        // constructs inside them (such as `- item`) open lists or other
+        // containers that would change the container indent and end the
+        // code block at the next blank line.
+        if indented && (in_indented_code || (at_block_start && definition_stack.is_empty())) {
+            in_indented_code = true;
+            // Indented code inside an open container is stripped relative to
+            // the container's content indent. A blank-line boundary before it
+            // would reparse the code at top level (or inside fewer containers)
+            // and keep the container-indent spaces as leading code content.
+            deferred_boundary = None;
+            paragraph_term_indent = None;
+            at_block_start = false;
+            continue;
+        }
+
         let definition_item =
             definition_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
                 !definition_stack.is_empty()
@@ -2162,14 +2178,15 @@ fn find_stream_safe_boundary_with_term(
         let line_in_quote = strip_blockquote_markers(line_without_newline, usize::MAX).0 > 0;
         let open_list_content_indent = list_stack.last().map(|&(_, content, _)| content);
         let list_item = list_item_content(line_without_newline).filter(|(marker_indent, _, _)| {
-            at_block_start
-                || list_item_interrupts_paragraph(line_without_newline)
-                || (quote_paragraph_open && !line_in_quote)
-                // A marker indented less than the open item's content ends the
-                // container, so it starts a new list even when an ordered list
-                // does not start at 1 and therefore cannot interrupt a paragraph.
-                || open_list_content_indent
-                    .is_some_and(|content_indent| *marker_indent < content_indent)
+            !indented
+                && (at_block_start
+                    || list_item_interrupts_paragraph(line_without_newline)
+                    || (quote_paragraph_open && !line_in_quote)
+                    // A marker indented less than the open item's content ends the
+                    // container, so it starts a new list even when an ordered list
+                    // does not start at 1 and therefore cannot interrupt a paragraph.
+                    || open_list_content_indent
+                        .is_some_and(|content_indent| *marker_indent < content_indent))
         });
         if let Some((marker_indent, content_indent, content)) = list_item {
             if !line_in_quote {
@@ -2309,10 +2326,9 @@ fn find_stream_safe_boundary_with_term(
             continue;
         }
 
-        if indented && at_block_start && definition_stack.is_empty() {
-            in_indented_code = true;
-        }
-        let setext_underline = !at_block_start && is_setext_underline(line_without_newline);
+        let setext_underline = !at_block_start
+            && line_indent >= container_indent
+            && is_setext_underline(line_without_newline);
         let (quote_depth, quote_rest) = strip_blockquote_markers(line_without_newline, usize::MAX);
         let mut in_quote_block = false;
         if let Some(block) = quote_block.take() {
@@ -6851,6 +6867,161 @@ mod tests {
             "a\n\n  \n\nb\n",
             "a\n\n  \nb\n",
             "a\n  \nb\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_lazy_setext_underline_keeps_list_comment_indent_hidden() {
+        let renderer = TerminalRenderer::new();
+        let reproducer =
+            "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• [x] done\n=======\ntext\ncode\n\n╭─ rust\n  <!-- c -->\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->",
+            "- item\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n",
+            "1. done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n",
+            "- [x] done\n=======\ntext\n\n  <!-- c -->\n```rust\n  <!-- c -->\n",
+            "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n\nAfter\n",
+            "- [x] done\n=======\ntext\n    code\n\n    <!-- c -->\n~~~rust\n  <!-- c -->\n",
+            "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n~~~\n\nAfter\n",
+            "- [x] done\r\n=======\r\ntext\r\n    code\r\n\r\n  <!-- c -->\r\n~~~rust\r\n  <!-- c -->\r\n",
+            "- item\n  ======\n\nafter\n",
+            "term\n: def\n=======\ntext\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+
+        let markdown = "- [x] done\n=======\ntext\n    code\n\n  <!-- c -->\n~~~rust\n  <!-- c -->\n~~~\n\nAfter\n";
+        let mut state = MarkdownStreamState::default();
+        let mut pushed = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                pushed.push_str(&rendered);
+            }
+        }
+        assert!(
+            strip_ansi(&pushed).contains("rust"),
+            "expected closed fence to be emitted before flush; pushed: {:?}",
+            strip_ansi(&pushed)
+        );
+    }
+
+    #[test]
+    fn streamed_indented_list_continuation_before_empty_ordered_item_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "- [x] done\n\t```\nline\\\n    - nested\n1. \n    ~~~\n|---|---|\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• [x] done\n\n╭─ code\n╰─\n\nline\n- nested\n1.\n~~~\n|---|---|"
+        );
+        for markdown in [
+            reproducer,
+            "- [x] done\n\t```\nline\\\n    - nested\n1. \n    ~~~\n|---|---|",
+            "- [x] done\n\t```\nline\\\n    - nested\n1. \n    ~~~\n|---|---|\nAfter\n",
+            "line\\\n    - nested\n1. \n    ~~~\n|---|---|\n",
+            "line\n    - nested\n1. \n    ~~~\n|---|---|\n",
+            "line\n    - nested\n1. \n    ```\n|---|---|\n",
+            "line\n    - nested\n1. \n    ~~~\n|---|---|",
+            "line\n    - nested\n1. \n    ~~~\n",
+            "line\n    - nested\n1. \n    ~~~\n\nAfter\n",
+            "- item\n    - nested paragraph\n1. \n    ~~~\n|---|---|\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_indented_code_with_list_like_content_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "____\n\t```\n\t- item\n    text\n\n\ttab\n    ```\n   ~~~\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "---\n\n╭─ text\n```\n- item\ntext\n\ntab\n```\n╰─\n\n╭─ code\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "____\n\t```\n\t- item\n    text\n\n\ttab\n    ```\n   ~~~",
+            "____\n\t```\n\t- item\n    text\n\n\ttab\n    ```\n",
+            "____\n\t```\n\t- item\n    text\n\n\ttab\n",
+            "____\n\t- item\n    text\n\n\ttab\n    ```\n   ~~~\n",
+            "____\n\t1. item\n    text\n\n\ttab\n    ```\n   ~~~\n",
+            "____\n\t+ item\n    text\n\n\ttab\n    ```\n   ~~~\n",
+            "----\n\t* item\n    text\n\n\ttab\n\t~~~\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_indented_code_after_list_blank_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "[^1]:\n- [ ] task\n\n      code\n~~~\n  - [x] done\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• [ ] task\n\n╭─ text\ncode\n╰─\n\n╭─ code\n  - [x] done\n╰─"
+        );
+        for markdown in [
+            reproducer,
+            "[^1]:\n- [ ] task\n\n      code\n~~~\n  - [x] done",
+            "[^1]:\n- [ ] task\n\n      code\n",
+            "[^1]:\n- [ ] task\n\n      code\n~~~\n  - [x] done\n\nAfter\n",
+            "[^1]:\n- [ ] task\n\n      code\n~~~\n  - [x] done\n~~~\n",
+            "- [ ] task\n\n      code\n~~~\n  - [x] done\n",
+            "- task\n\n      code\n",
+            "- task\n\n      code\n- next\n",
+            "- task\n\n      code\n\nAfter\n",
+            "- a\n  - b\n\n      code\n~~~\n  - [x] done\n",
+            "[^1]:\n\n      code\n",
         ] {
             let expected = strip_ansi(&renderer.render_markdown(markdown));
             let mut state = MarkdownStreamState::default();
