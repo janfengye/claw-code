@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.160] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps list quote lazy continuations so a blank line between a task item and blockquote renders the same as one-shot output (#3781)
+
+## [0.1.159] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now preserves nested fence rewrites across chunks so closing fence lines render the same as one-shot output (#3779)
+
+## [0.1.158] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps nested fence pairing across container ends so a closing fence line renders the same as one-shot output (#3777)
+
+## [0.1.157] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps quote/footnote fences open so following footnote and thematic-break lines render inside the code block like one-shot output (#3775)
+
+## [0.1.156] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps footnote definition continuations out of code blocks so a following tab-indented line renders the same as one-shot output (#3773)
+
+## [0.1.155] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now keeps ordered list numbering across a container fence before a sibling list item so a following item renders the same as one-shot output (#3770)
+
+## [0.1.154] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now ends an empty list item across a blank line before a nested item/fence so a following fence renders the same as one-shot output (#3768)
+
 ## [0.1.153] - 2026-12-19
 
 ### Fixed
