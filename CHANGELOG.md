@@ -5,6 +5,66 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.178] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now clears a quoted fence state when the blockquote depth drops, so a metadata block after a quoted fence renders the same as one-shot output (#3818)
+
+## [0.1.177] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now measures tab indentation after blockquote markers from the correct column, so a quoted tab-indented fence boundary stays intact and continuation lines are not split into separate blocks (#3816)
+
+## [0.1.176] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now keeps lazy quoted definition markers from splitting a following indented fence out of a blockquote, matching one-shot rendering (#3814)
+
+## [0.1.175] - 2026-12-20
+
+### Fixed
+
+- OpenAI-compatible API clients now refuse HTTP redirects (preventing credential/prompt replay) and handle benign null/blank error fields, null tool_calls, string/relay error envelopes, bounded error status codes, blank base-URL overrides, and HTML error bodies; docs add a Xindu gateway section (#3811)
+
+## [0.1.174] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now keeps continuation lines inside old-style footnote containers when a nested list or definition list spans blank lines, matching one-shot rendering (#3810)
+
+## [0.1.173] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now treats a fence opener dedented below an active list container as a top-level block start, so following blockquotes and lists render the same as one-shot output (#3808)
+
+## [0.1.172] - 2026-12-20
+
+### Fixed
+
+- grep_search now expands brace groups in glob and glob_exclude filters, such as *.{ts,tsx}, so the filters match the same files as glob_search instead of silently returning nothing (#3806)
+
+## [0.1.171] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now defers rendering after a quoted metadata opener until a matching closing delimiter arrives (bounded by the deferred-buffer limit), so a quoted thematic break no longer leaks into output (#3804)
+
+## [0.1.170] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now handles block starts relative to the enclosing list-container indent, so indented code fences and thematic breaks inside lists no longer split streamed output early (#3802)
+
+## [0.1.169] - 2026-12-19
+
+### Fixed
+
+- Streamed Markdown now preserves the correct indentation for indented code blocks inside list containers after a blank line (#3800)
+
 ## [0.1.168] - 2026-12-19
 
 ### Fixed
