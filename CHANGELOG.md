@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.195] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now finds the open paragraph through nested list items when deciding lazy continuation, so a tab-indented separator after an ordered nested list and whitespace line renders as plain text, matching one-shot rendering (#3852)
+
+## [0.1.194] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now ends list containers correctly when a line after a quoted nested list is dedented or indented into an indented code block, so a table row after a fence streams identically to one-shot rendering (#3850)
+
+## [0.1.193] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now checks lazy list continuation against the surviving list container indent, so a tab-only line inside a fenced code block after nested lists streams identically to one-shot rendering (#3848)
+
+## [0.1.192] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now measures HTML block openers against the surviving list container, so a dedented list item and following tab-indented blockquote after an indented HTML tag inside a list item stream identically to one-shot rendering (#3846)
+
+## [0.1.191] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now detects HTML block openers inside list and definition item content consistently with one-shot parsing, so an indented fence after an HTML comment block stays closed and streaming matches one-shot rendering (#3844)
+
 ## [0.1.190] - 2026-12-20
 
 ### Fixed

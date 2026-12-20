@@ -2323,12 +2323,25 @@ fn find_stream_safe_boundary_with_term(
             // continuation of the open list item's paragraph, keeping the
             // list (and ordered-list numbering) alive across a later blank
             // line.
+            let surviving_container_indent = list_stack
+                .iter()
+                .rev()
+                .map(|&(_, content_indent, _)| content_indent)
+                .filter(|&content_indent| content_indent <= indent)
+                .chain(
+                    definition_stack
+                        .last()
+                        .copied()
+                        .filter(|&content_indent| content_indent <= indent),
+                )
+                .max()
+                .unwrap_or(0);
             let lazy_continuation = deferred_boundary.is_none()
                 && !preceded_by_blank
                 && (paragraph_term_indent.is_some() || quote_paragraph_open)
                 && !starts_non_definition_block_after_paragraph_at(
                     line_without_newline,
-                    container_indent,
+                    surviving_container_indent,
                 );
             if lazy_continuation {
                 if let Some(top) = list_stack.last_mut() {
@@ -2518,17 +2531,24 @@ fn find_stream_safe_boundary_with_term(
         } else if let Some((_, content_indent, content)) = definition_item {
             HtmlBlockKind::opens_on(content, true).map(|kind| (kind, Some(content_indent)))
         } else {
-            HtmlBlockKind::opens_on_at(line_without_newline, at_block_start, container_indent).map(
-                |kind| {
-                    let container_indent = list_stack
-                        .iter()
-                        .map(|&(_, content, _)| content)
-                        .chain(definition_stack.last().copied())
-                        .filter(|&content| line_indent >= content)
-                        .max();
-                    (kind, container_indent)
-                },
+            // A line dedented below the innermost open item belongs to the
+            // surviving container, so that container's content indent decides
+            // whether an HTML block can start here. Measuring against the item
+            // would accept a four-space-indented tag as an HTML block even
+            // though the parser sees only a lazily continued paragraph, which
+            // then hides the dedented line that closes the item.
+            let opener_container_indent = list_stack
+                .iter()
+                .map(|&(_, content, _)| content)
+                .chain(definition_stack.last().copied())
+                .filter(|&content| line_indent >= content)
+                .max();
+            HtmlBlockKind::opens_on_at(
+                line_without_newline,
+                at_block_start,
+                opener_container_indent.unwrap_or(0),
             )
+            .map(|kind| (kind, opener_container_indent))
         };
         if let Some((kind, opener_container_indent)) = html_opener {
             in_indented_code = false;
@@ -2675,16 +2695,24 @@ fn find_stream_safe_boundary_with_term(
         paragraph_term_indent = if line_starts_term_paragraph {
             if let Some((_, content_indent, content)) = list_item {
                 // A list item whose content is only blockquote markers has no
-                // paragraph that a following line can lazily continue.
+                // paragraph that a following line can lazily continue, and
+                // neither does one whose quoted content starts a nested block
+                // (such as an empty list item), so a dedented line ends the
+                // container instead of lazily continuing it.
                 let (_, rest) = strip_blockquote_markers(content, usize::MAX);
-                (!is_markdown_blank(rest)).then_some(content_indent)
+                list_item_paragraph_term_indent(rest, content_indent)
             } else {
-                Some(
-                    list_stack
-                        .last()
-                        .map(|&(_, content, _)| content)
-                        .unwrap_or(0),
-                )
+                let content_indent = list_stack
+                    .last()
+                    .map(|&(_, content, _)| content)
+                    .unwrap_or(0);
+                // A line indented four columns past the container that does not
+                // continue an open paragraph starts an indented code block
+                // instead, so a following dedented line ends the container
+                // rather than lazily continuing a paragraph inside it.
+                let continues_paragraph = paragraph_term_indent.is_some();
+                (continues_paragraph || line_indent < content_indent.saturating_add(4))
+                    .then_some(content_indent)
             }
         } else if let Some((_, content_indent, content)) = definition_item {
             // The content of a definition item is paragraph text, so a
@@ -3383,6 +3411,21 @@ fn relative_leading_whitespace(line: &str, base_indent: usize) -> Option<(usize,
         indent
     };
     (relative_indent <= 3).then_some((indent_bytes, relative_indent))
+}
+
+/// Returns the content indent of a paragraph that a list item's content
+/// leaves open for lazy continuation, descending through nested list items.
+fn list_item_paragraph_term_indent(content: &str, base_indent: usize) -> Option<usize> {
+    if is_markdown_blank(content) {
+        return None;
+    }
+    if let Some((_, nested_content_indent, nested_content)) = list_item_content(content) {
+        return list_item_paragraph_term_indent(
+            nested_content,
+            base_indent + nested_content_indent,
+        );
+    }
+    (!starts_non_definition_block_with_list_item_at(content, false, 0)).then_some(base_indent)
 }
 
 fn starts_non_definition_block_with_list_item_at(
@@ -8202,5 +8245,103 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_list_after_html_inside_list_and_tab_quote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer = "   - x\n    <div>\n- item\n  \n\t> y\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "• x\n<div>\n\n• item\n\n│ y"
+        );
+        for markdown in [
+            reproducer,
+            "   - x\n    <div>\n- item\n  \n\t> y",
+            "   - x\r\n    <div>\r\n- item\r\n  \r\n\t> y\r\n",
+            "   - x\n    <div>\n- item\n  \n\t> y\n\nAfter\n",
+            "\n   - x\n    <div>\n- item\n  \n\t> y\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_tab_only_line_inside_fence_after_nested_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. > \n\t- \n\t\t- z\n    ```x\n   \n\t\t\npara\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            "1. \n\n  • \n    • z\n\n╭─ x\n\n\t\n╰─\n\npara"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(
+            strip_ansi(&output),
+            strip_ansi(&renderer.render_markdown(markdown))
+        );
+    }
+
+    #[test]
+    fn streamed_tab_dashes_after_ordered_nested_list_whitespace_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. - x\nrelative/path\n   \n\t---\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        assert_eq!(expected, "1. \n  \u{2022} x\nrelative/path\n---");
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected);
+    }
+
+    #[test]
+    fn streamed_table_row_after_fence_after_ordered_quote_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. > - \n\t\t- x\na\n    ```x\n| a |\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            "1. \n\u{2502}   \u{2022} \n\n\u{256d}\u{2500} text\n - x\n\u{2570}\u{2500}\n\na\n```x\n| a |"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(
+            strip_ansi(&output),
+            strip_ansi(&renderer.render_markdown(markdown)),
+            "streamed output must match one-shot rendering for {markdown:?}"
+        );
     }
 }
