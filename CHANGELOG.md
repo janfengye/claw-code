@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.190] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now treats tab-indented HTML block openers inside a list item as block starts, so inline HTML after an ordered list item with an empty blockquote and whitespace lines streams identically to one-shot rendering (#3842)
+
+## [0.1.189] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown no longer adds a stray blank line before content that interrupts a fence after an ordered list item containing an empty blockquote and an indented list item; streaming now matches one-shot rendering (#3840)
+
+## [0.1.188] - 2026-12-20
+
+### Fixed
+
+- Updated the Markdown parser dependency to 0.13.6 so rendering no longer panics on inputs such as a list containing a reference definition followed by a blank tab line; also removes stray blank lines around reference definitions inside lists and blockquotes (#3838)
+
+## [0.1.187] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now keeps an indented code block intact after empty nested list items before a tab-indented table line; streaming now matches one-shot rendering (#3836)
+
+## [0.1.186] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown no longer inserts a stray blank line before content that interrupts a code fence inside an ordered list item followed by a whitespace-only line; streaming now matches one-shot rendering (#3834)
+
 ## [0.1.185] - 2026-12-20
 
 ### Fixed
