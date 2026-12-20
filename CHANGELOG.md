@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.185] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now treats an empty list item as starting a new block on the next line, so a following HTML block after indented code inside the item stays attached and rendering matches one-shot output (#3832)
+
+## [0.1.184] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now re-evaluates indented code at the surviving container level after a non-blank line closes a container, so a tab-indented code line after an empty list item stays in the same block and matches one-shot rendering (#3830)
+
+## [0.1.183] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now handles a deferred empty-list-item boundary before computing the container indent, so a dedented indented code block or metadata block after an empty list item is measured at the surviving container level and rendering matches one-shot output (#3828)
+
+## [0.1.182] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now consumes an open list or definition container indent before scanning blockquote markers, so a tab-indented quoted line inside a list does not split a following fence out of an outer code block and rendering matches one-shot output (#3826)
+
+## [0.1.181] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now mirrors pulldown-cmark container scanning for open blockquotes so a tab-indented quoted continuation after a quoted fence stays inside the same block, matching one-shot rendering (#3824)
+
+## [0.1.180] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now checks table-interrupt conditions against whitespace-stripped line content, so indented code or other indented block openers after a table end the table and render the same as one-shot output (#3822)
+
+## [0.1.179] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now recognizes metadata block openers inside list and definition containers and holds boundaries until the closing delimiter arrives, so indented metadata blocks inside lists render the same as one-shot output (#3820)
+
 ## [0.1.178] - 2026-12-20
 
 ### Fixed
