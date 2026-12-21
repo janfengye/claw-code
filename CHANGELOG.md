@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.207] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now keeps an indented dash and thematic break inside an open code block after a quoted list-item fence, matching one-shot rendering instead of splitting the block (#3878)
+
+### Docs
+
+- Documented BullModel as an OpenAI-compatible provider in `docs/local-openai-compatible-providers.md` (#3877)
+
+## [0.1.206] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now clears the open blockquote paragraph state when a nested list item closes, so a dedented line after the quoted list item ends the container and keeps the following indented code fence in the same block instead of splitting it (#3875)
+
+## [0.1.205] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now matches one-shot rendering for a thematic break line after a nested list item inside an ordered list and an empty ordered quote item, allowing a metadata block opener when the line indentation is less than the list paragraph term indent (#3873)
+
+## [0.1.204] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now treats a fenced code block inside an ordered list item blockquote as a non-paragraph nested block, so the fence sequence after it no longer streams an extra empty code block (#3871)
+
+## [0.1.203] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now renders a link reference definition line after an open paragraph as paragraph continuation text, matching one-shot rendering instead of dropping the line (#3869)
+
 ## [0.1.202] - 2026-12-21
 
 ### Fixed
