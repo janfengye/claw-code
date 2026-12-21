@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.202] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now keeps indented content inside an open blockquote paragraph, so a nested ordered list item after a tab-indented quote fence and HTML close tag streams with the same indentation as one-shot rendering (#3866)
+
+## [0.1.201] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now derives blockquote paragraph state from a list item content that starts a quote, so a separator after quote content and an HTML close tag streams like one-shot rendering without a spurious dashes block (#3864)
+
+## [0.1.200] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now detects footnote definitions using indentation relative to the open list container, so a footnote definition inside a nested list streams like one-shot rendering and a following table row is not separated by a stray blank line (#3862)
+
+## [0.1.199] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown no longer treats a line after a reference definition as a setext heading underline, so an indented close tag after a blockquote, reference definition, and list streams unindented like one-shot rendering (#3860)
+
+## [0.1.198] - 2026-12-21
+
+### Fixed
+
+- Streamed Markdown now treats a reference definition as a lazy continuation anchor, so a nested list item after a blockquote, reference definition, and table renders with the same indentation as one-shot rendering (#3858)
+
+## [0.1.197] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now keeps ordered-list numbering across an empty nested list item and fenced block, so a following item is numbered 2 as in one-shot rendering (#3856)
+
+## [0.1.196] - 2026-12-20
+
+### Fixed
+
+- Streamed Markdown now lowers the container indent when a line closes a nested list item, so a following tab-indented blockquote and fence render the same as one-shot rendering (#3854)
+
 ## [0.1.195] - 2026-12-20
 
 ### Fixed
