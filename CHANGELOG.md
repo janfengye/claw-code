@@ -5,6 +5,90 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.232] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown treats a line after empty list markers as a block start for HTML block openers, so a tilde-like line after indented backticks stays in one text block like one-shot rendering (#3930)
+
+## [0.1.231] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown allows a list marker after empty list markers to interrupt paragraph continuation in container contexts, so a thematic break line after an HTML-comment continuation stays in one text block like one-shot rendering (#3928)
+
+## [0.1.230] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown treats a newly opened blockquote level as a block start when checking HTML block openers inside quotes, so an HTML comment continuation in an ordered item after an indented tilde stays in one text block like one-shot rendering (#3925)
+
+## [0.1.229] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown recognizes metadata block openers inside list and definition items (descending nested items and blockquote markers), so a blockquote thematic break line in an ordered item no longer renders as a spurious quote line (#3923)
+
+## [0.1.228] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown only treats a pending chunk as link reference definitions when its leading block is a definition run, so a definition-like line after visible continuation text stays literal like one-shot rendering (#3921)
+
+## [0.1.227] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown treats a list item containing only a thematic break like an empty list item for paragraph continuation, so an HTML comment continuation after indented backticks stays in one text block like one-shot rendering (#3919)
+
+## [0.1.226] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown detects a fenced code block opened on a nested list item such as "- - ```" using the innermost nested content indent, keeping continuation text blocks open like one-shot rendering (#3917)
+
+## [0.1.225] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown detects HTML block openers on nested list items such as "- - <!--" using the innermost nested content indent, keeping the continuation text block open like one-shot rendering (#3915)
+
+## [0.1.224] - 2026-12-22
+
+### Fixed
+
+- list_item_content now treats a list item whose first line is blank (for example "-   ") as one column of padding, so streamed Markdown renders a nested dash list item after an indented fenced block like one-shot rendering (#3913)
+
+## [0.1.223] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown keeps blockquote list-item continuation paragraphs open only when the list item content does not start a nested block such as an HTML or fenced code block, so a tilde line after a whitespace-only blank stays in one text block like one-shot rendering (#3911)
+
+## [0.1.222] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown now keeps the stream hold while a fence opened on a continuation line inside a list or definition container stays open, so repeated nested quote fences widen the trailing fence opener to match one-shot rendering (#3909)
+
+## [0.1.221] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown now treats an open nested fence stack that still needs an earlier opener widened as blocking, so repeated nested quote fences normalize the earlier opener to match one-shot rendering (#3907)
+
+## [0.1.220] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown now treats the end of a blockquote opened in the previous line inside a container as a container block start, so an indented metadata delimiter after an ordered quote fence no longer emits a spurious dash and rendering matches one-shot (#3905)
+
+## [0.1.219] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown now tracks nested list content indents for list items that begin with another list item on the same line, so an indented thematic break after a nested dash item and blank line no longer emits a spurious dash and rendering matches one-shot (#3903)
+
 ## [0.1.218] - 2026-12-22
 
 ### Fixed
