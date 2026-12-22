@@ -5,6 +5,61 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.241] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown list-item continuation detection treats a list item whose content opens a fenced code block (including inside a blockquote) as a block of its own, so a trailing ordered-item line stays in the prior text block and streamed matches one-shot rendering (#3949)
+
+## [0.1.240] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection defers a whitespace-only blank line after an open blockquote paragraph until the next non-blank line is known, keeping indented continuations inside the prior text block so streamed matches one-shot rendering (#3947)
+
+## [0.1.239] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection no longer treats a thematic break inside a list/definition container as a block boundary, so indented fence-like paragraph continuations stay in one text block and streamed matches one-shot rendering (#3945)
+
+## [0.1.238] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown deferred definition detection unwraps blockquote and list-item containers, so a trailing definition-like list item keeps pending shortcut references deferred and resolves them like one-shot rendering (#3943)
+
+## [0.1.237] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown tracks GFM tables inside list items so header and delimiter lines end the item paragraph and body rows stay literal, keeping an ordered-item line after a fence in one text block like one-shot rendering (#3941)
+
+## [0.1.236] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown resets quote paragraph state when a nested list item closes, so a nested blockquote does not lazily continue a dedented line and a tilde line after a nested fence stays in one text block like one-shot rendering (#3939)
+
+## [0.1.235] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown keeps a list item blockquote content block open when it starts an HTML or fenced block, so a tilde line after indented backticks stays in one text block like one-shot rendering (#3937)
+
+## [0.1.234] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown treats a list item whose content opens an HTML block like an empty item for paragraph continuation, so a blockquote HTML line after a tilde line stays in one text block like one-shot rendering (#3935)
+- Serialized process-env mutations in tools tests with `env_guard` to stop Windows `STATUS_STACK_BUFFER_OVERRUN` crashes (#3934)
+
+## [0.1.233] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown treats a list item whose content is only an ATX heading like an empty list item for paragraph continuation, so a blockquote backtick line after an indented tilde stays in one text block like one-shot rendering (#3932)
+
 ## [0.1.232] - 2026-12-22
 
 ### Fixed
