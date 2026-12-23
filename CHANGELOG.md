@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.262] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown boundary scanning now clears quote paragraph and quote list-content indent state when entering indented code, so an indented list line after a backtick fence line stays in the same paragraph as one-shot rendering (#3991)
+
+## [0.1.261] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown reference-definition parsing now measures indentation from the line itself after a preceding reference definition, so a tab-indented definition line after a lazy list continuation stays a definition like one-shot rendering (#3989)
+
+## [0.1.260] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown metadata-block marker detection no longer treats a lazy continuation of an open blockquote paragraph as a metadata marker, so an indented backtick line after an ordered list blank stays in the prior text block like one-shot rendering (#3987)
+
+## [0.1.259] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection now holds boundaries after an open normalized fence opener until the next complete line arrives and clears boundaries past the opener when a later fence line can widen it, so streamed output matches one-shot rendering (#3985)
+
+## [0.1.258] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown quoted-table header detection now also requires the previous line cell count to match the delimiter cells, avoiding false lazy quoted table headers so streamed rendering matches one-shot (#3983)
+
+## [0.1.257] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown nested-fence normalization now records which opener each line closed so safe-boundary tracking can keep the outer fence open when a closer rewrote a nested frame, making streamed rendering match one-shot rendering (#3981)
+
+## [0.1.256] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection now defers the blank-line boundary after an open blockquote paragraph even when the blank line is empty (previously only whitespace-only), so a tab-indented paragraph continuation stays in one text block like one-shot rendering (#3979)
+
 ## [0.1.255] - 2026-12-23
 
 ### Fixed
