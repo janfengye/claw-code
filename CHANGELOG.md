@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.248] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection marks enclosing list items that have content when entering an indented code block, so nested list indentation for a following ordered item stays consistent with one-shot rendering (#3963)
+
+## [0.1.247] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown nested-fence tracking only pushes fence-like content lines as openers when the normalization scan also treats them as openers, so a fence-like content line inside a fence cannot close the outer fence early and an indented tilde line stays inside the code block like one-shot rendering (#3961)
+
+## [0.1.246] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection clears the blockquote block state when a list item closes at a dedented line, so an indented backtick continuation line after a blockquote list blank stays in the prior text block and streamed matches one-shot rendering (#3959)
+
+## [0.1.245] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection now closes an empty list item across a deferred blank-line boundary when a following non-list line appears, so a trailing indented definition line stays in the rendered code block and streamed matches one-shot rendering (#3957)
+
+## [0.1.244] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection tracks whether the previous line was actually recognized as an empty list marker line and treats a closed list item as a container block start, so indented thematic breaks after ordered items render the same as one-shot rendering (#3955)
+
+## [0.1.243] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown blockquote table-header detection allows a lazily continued blockquote paragraph follower when the previous line has no blockquote marker, so an indented quote line after an ordered item stays in the prior text block and streamed matches one-shot rendering (#3953)
+
+## [0.1.242] - 2026-12-22
+
+### Fixed
+
+- Streamed Markdown list-item block-content detection descends nested list-item content before checking for blank, thematic break, heading, fence, or HTML block starts, so a tilde fence-like continuation line stays in the prior text block and streamed matches one-shot rendering (#3951)
+
 ## [0.1.241] - 2026-12-22
 
 ### Fixed
