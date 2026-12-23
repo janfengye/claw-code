@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.255] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection now carries the previous chunk nested-fence container state (list_stack/definition indent) into boundary scans, so backtick fence lines after an ordered reference sequence match one-shot rendering (#3977)
+
+## [0.1.254] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection tracks empty footnote definitions as footnote_open and clears footnote_open at blank lines, so a themed break inside a footnote definition stays in the prior text block like one-shot rendering (#3975)
+
+## [0.1.253] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown link reference definition detection measures container-relative indentation, so a tab-indented reference definition inside/after a container is suppressed like one-shot rendering (#3973)
+
+## [0.1.252] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown container paragraph-continuation detection now treats a reference definition as paragraph content, so an indented backtick code fence after a blockquote definition opens a code block with its info string like one-shot rendering (#3971)
+
+## [0.1.251] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown safe-boundary detection marks state after a reference definition as after_reference_definition and clears at_block_start, so a following type-7 HTML block or list marker sees the same state a normal definition produces and indented thematic break placement matches one-shot rendering (#3969)
+
+## [0.1.250] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown quoted-table header detection now matches the previous line cell count against the delimiter cells, so a tab-indented dash blockquote table after a blank line renders as a list item table like one-shot rendering (#3967)
+
+## [0.1.249] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown blockquote paragraph continuation measures indent relative to the enclosing list item content indent, so an indented backtick fence-like line stays in the prior text block and streamed matches one-shot rendering (#3965)
+
 ## [0.1.248] - 2026-12-23
 
 ### Fixed
