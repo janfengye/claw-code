@@ -5,6 +5,66 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.285] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a forward reference deferred across complete block boundaries, matching one-shot rendering (#4038)
+
+## [0.1.284] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown tracks inline footnote fences in stream boundaries, matching one-shot rendering (#4036)
+
+## [0.1.283] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a deferred forward reference deferred across inline definition-like text, matching one-shot rendering (#4034)
+
+## [0.1.282] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a container fence open across a dedented closing fence, matching one-shot rendering (#4032)
+
+## [0.1.281] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a close-tag HTML block after a quoted wide list consistent with one-shot rendering (#4029)
+
+## [0.1.280] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a deferred forward reference deferred across intervening link reference definitions, matching one-shot rendering (#4027)
+
+## [0.1.279] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps lazy continuation lines after a stale nested fence, matching one-shot rendering (#4025)
+
+## [0.1.278] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps an inline footnote list open after a paragraph so continued ordered numbering and indented code match one-shot rendering (#4023)
+
+## [0.1.277] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a deferred forward reference deferred across complete HTML tags until its later reference definition, matching one-shot rendering (#4021)
+
+## [0.1.276] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown preserves blockquote paragraph state for setext-like lines so a following ordered list keeps continued numbering, matching one-shot rendering (#4019)
+
 ## [0.1.275] - 2026-12-24
 
 ### Fixed
