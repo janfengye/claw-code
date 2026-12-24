@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.268] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a deferred forward reference across indented code blocks and a tilde fence until its later reference definition, matching one-shot rendering (#4003)
+
+## [0.1.267] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps inline tab-indented footnote definition code in one text block across a blank line and tab-indented thematic break, matching one-shot rendering (#4001)
+
+## [0.1.266] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps a deferred forward reference inside the deferred region when an open fence or container follows, so a later reference definition still resolves it like one-shot rendering (#3999)
+
+## [0.1.265] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown now keeps a deferred forward reference across list items and a fence until its later reference definition, matching one-shot rendering (#3997)
+
+## [0.1.264] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown continuation detection for quoted list items now uses blockquote marker column-aware paragraph continuation checks, so an indented thematic break inside a quoted list continuation no longer emits a spurious break like one-shot rendering (#3995)
+
+## [0.1.263] - 2026-12-23
+
+### Fixed
+
+- Streamed Markdown nested-fence hold now survives fence-like lines and block markers after a container/HTML block ends, so tilde fences after an HTML block render like one-shot markdown (#3993)
+
 ## [0.1.262] - 2026-12-23
 
 ### Fixed
