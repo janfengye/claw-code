@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.296] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown closes a footnote container list before a streamed fence, matching one-shot rendering (#4064)
+
+## [0.1.295] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown detects a quoted metadata block after a nested blockquote closes, matching one-shot rendering (#4062)
+
+## [0.1.294] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown keeps a quoted forward reference deferred across paragraph boundaries, matching one-shot rendering (#4060)
+
+## [0.1.293] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown measures wide list-item padding before treating a line as a lazy paragraph continuation, keeping trailing HTML in the same block and matching one-shot rendering (#4056)
+
 ## [0.1.292] - 2026-12-25
 
 ### Fixed
