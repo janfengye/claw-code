@@ -5,6 +5,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.292] - 2026-12-25
+
+### Fixed
+
+- Auto-compaction now triggers on the latest request's context size (input plus cache tokens) instead of the lifetime cumulative total (#4052)
+- Streamed Markdown keeps the metadata newline across a quoted empty footnote definition, matching one-shot rendering (#4053)
+
+## [0.1.291] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown keeps metadata held across indented reference definitions, matching one-shot rendering (#4050)
+
+## [0.1.290] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown continues a definition list after reference definitions, matching one-shot rendering (#4048)
+
+## [0.1.289] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown defers nested fence boundaries before indented code, matching one-shot rendering (#4046)
+
+## [0.1.288] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown strips blockquote markers from reference definitions, matching one-shot rendering (#4044)
+
+## [0.1.287] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown keeps a chained footnote inline fence open, matching one-shot rendering (#4042)
+
+## [0.1.286] - 2026-12-24
+
+### Fixed
+
+- Streamed Markdown keeps the metadata newline across chained empty footnote definitions, matching one-shot rendering (#4040)
+
 ## [0.1.285] - 2026-12-24
 
 ### Fixed

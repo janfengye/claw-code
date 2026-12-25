@@ -454,7 +454,8 @@ impl TerminalRenderer {
         definition_spans.sort_by_key(|span| span.start);
         for span in definition_spans {
             if let Some(definition) = normalized.get(span) {
-                new_reference_definitions.push_str(definition);
+                let definition = strip_reference_definition_blockquote_markers(definition);
+                new_reference_definitions.push_str(&definition);
                 if !definition.ends_with('\n') {
                     new_reference_definitions.push('\n');
                 }
@@ -1292,6 +1293,25 @@ fn is_reference_definition_chunk(markdown: &str) -> bool {
     parser.next().is_none()
 }
 
+/// A link reference definition inside a blockquote keeps the blockquote
+/// markers on its continuation lines in the parser's source span. Re-emitting
+/// the span at column zero without those markers would stop parsing it as a
+/// definition when it is prepended to a later streamed chunk.
+fn strip_reference_definition_blockquote_markers(definition: &str) -> String {
+    let mut stripped = String::with_capacity(definition.len());
+    for (index, line) in definition.split_inclusive('\n').enumerate() {
+        if index > 0 {
+            let (depth, rest) = strip_blockquote_markers(line, usize::MAX);
+            if depth > 0 {
+                stripped.push_str(rest);
+                continue;
+            }
+        }
+        stripped.push_str(line);
+    }
+    stripped
+}
+
 /// Returns whether the first block of `markdown` is a run of link reference
 /// definitions. A definition can only be the leading block: once visible
 /// content starts, a later definition-like line is ordinary text. Definitions
@@ -1308,6 +1328,31 @@ fn starts_with_reference_definition_block(markdown: &str) -> bool {
         }
     }
     false
+}
+
+/// Returns `markdown` with any leading block of link reference definitions
+/// removed. Definitions render nothing, so a later definition item still
+/// continues a definition list opened by the previous paragraph in one-shot
+/// rendering.
+fn strip_leading_reference_definitions(mut markdown: &str) -> &str {
+    loop {
+        let mut end = 0usize;
+        let mut definition_len = 0usize;
+        for line in markdown.split_inclusive('\n').take(3) {
+            if !line.ends_with('\n') {
+                break;
+            }
+            end += line.len();
+            if is_reference_definition_chunk(&markdown[..end]) {
+                definition_len = end;
+                break;
+            }
+        }
+        if definition_len == 0 {
+            return markdown;
+        }
+        markdown = &markdown[definition_len..];
+    }
 }
 
 impl MarkdownStreamState {
@@ -1348,7 +1393,7 @@ impl MarkdownStreamState {
 
     fn starts_definition_continuation(&self, markdown: &str) -> bool {
         (self.last_block_was_paragraph || self.last_block_was_definition_list)
-            && markdown
+            && strip_leading_reference_definitions(markdown)
                 .lines()
                 .find(|line| !is_markdown_blank(line))
                 .is_some_and(|line| definition_item_content_indent(line).is_some())
@@ -1933,10 +1978,11 @@ impl NestedFenceState {
                     let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
                     fence_from_marker(marker, offset, content_indent)
                 })
-            } else if let Some(content) = footnote_definition_content(trimmed) {
+            } else if let Some(content) = footnote_definition_inline_content(trimmed) {
                 // A footnote definition can open a fenced code block inline,
-                // for example `[^1]:~~~`. Old-style footnote content is
-                // measured from column zero after the `[^label]:` marker.
+                // for example `[^1]:~~~` or chained `[^2]: [^1]: ~~~`.
+                // Old-style footnote content is measured from column zero
+                // after the `[^label]:` markers.
                 parse_fence_opener(content).map(|marker| {
                     let offset = trimmed.len() - content.len() + leading_whitespace(content, 0).0;
                     fence_from_marker(marker, offset, 0)
@@ -2459,8 +2505,17 @@ fn find_stream_safe_boundary_from_with_fences(
             }
             // Reference definitions are hidden and do not add a separator
             // before the following block, so keep holding the chunk until a
-            // visible block arrives.
-            if let Some(consumed) = reference_definition_line_end(&markdown[line_start..]) {
+            // visible block arrives. An indented definition after another
+            // definition is measured relative to that definition's base, as
+            // in the main definition scan below.
+            let definition_base_indent = if was_after_reference_definition {
+                line_indent
+            } else {
+                0
+            };
+            if let Some(consumed) =
+                reference_definition_line_end_at(&markdown[line_start..], definition_base_indent)
+            {
                 reference_definition_until = line_start + consumed;
                 // A reference definition acts as paragraph content for lazy
                 // continuations; a following type-7 HTML block or list marker
@@ -2469,10 +2524,20 @@ fn find_stream_safe_boundary_from_with_fences(
                 after_reference_definition = true;
                 continue;
             }
-            if is_empty_footnote_definition(line_without_newline) {
+            let (quote_depth, quote_rest, _) =
+                strip_blockquote_markers_with_column(line_without_newline, usize::MAX);
+            let hidden_line = if quote_depth > 0 {
+                quote_rest
+            } else {
+                line_without_newline
+            };
+            if is_empty_footnote_definition(hidden_line) {
                 // The definition is hidden, so keep holding the chunk, but
                 // track it as a footnote container opener so following
-                // indented blocks keep their footnote context.
+                // indented blocks keep their footnote context. A quoted
+                // hidden definition (for example `> [^1]:`) is still inside
+                // the blockquote whose following visible block must stay in
+                // the same chunk as the metadata.
                 footnote_open = true;
                 at_block_start = true;
                 paragraph_term_indent = None;
@@ -2708,11 +2773,16 @@ fn find_stream_safe_boundary_from_with_fences(
                 .is_some_and(|&(_, _, has_content)| !has_content);
             // A blank line after an open blockquote paragraph can belong to
             // an indented code block whose opener was tracked under stale
-            // quote state (for example after a blockquote list item). Wait
-            // until the next non-blank line is known: an indented continuation
-            // keeps the blank line inside that code block, while any other
-            // block makes the blank line a safe boundary.
-            let defer_blank_before_indented_code = open_quote_before_blank
+            // quote state (for example after a blockquote list item). The
+            // same deferral keeps a released nested fence open while an
+            // indented code block follows: a fence-like line inside that code
+            // block can still widen the earlier opener, so splitting here
+            // would emit the unrewritten opener. Wait until the next non-blank
+            // line is known: an indented continuation keeps the blank line
+            // inside that code block, while any other block makes the blank
+            // line a safe boundary.
+            let defer_blank_before_indented_code = (open_quote_before_blank
+                || (nested_fence_open && !nested_fence_blocks))
                 && lines[index + 1..]
                     .iter()
                     .find_map(|next| {
@@ -3397,10 +3467,11 @@ fn find_stream_safe_boundary_from_with_fences(
                 fence.base_indent = content_indent;
                 fence
             })
-        } else if let Some(content) = footnote_definition_content(line_without_newline) {
+        } else if let Some(content) = footnote_definition_inline_content(line_without_newline) {
             // A footnote definition can open a fenced code block inline, for
             // example `[^1]:~~~`, so keep a blank line inside that fence from
-            // becoming a stream boundary.
+            // becoming a stream boundary. Chained empty definitions such as
+            // `[^2]: [^1]: ~~~` open the fence the same way.
             parse_fence_opener(content)
         } else {
             let base_indent = list_stack
@@ -4259,9 +4330,24 @@ fn is_footnote_definition_at(line: &str, base_indent: usize) -> bool {
 }
 
 /// Returns whether `line` is a footnote definition opener with no inline
-/// content, so the following indented lines start a new block.
+/// content, so the following indented lines start a new block. Multiple
+/// empty definitions may share one line (for example `[^2]: [^1]:`);
+/// pulldown-cmark parses each opener as an empty definition.
 fn is_empty_footnote_definition(line: &str) -> bool {
-    footnote_definition_content(line).is_some_and(is_markdown_blank)
+    let Some(content) = footnote_definition_content(line) else {
+        return false;
+    };
+    is_markdown_blank(content) || is_empty_footnote_definition(content)
+}
+
+/// Returns the innermost inline content after one or more chained footnote
+/// definition openers, for example `~~~` in `[^2]: [^1]: ~~~`.
+fn footnote_definition_inline_content(line: &str) -> Option<&str> {
+    let mut content = footnote_definition_content(line)?;
+    while let Some(nested) = footnote_definition_content(content) {
+        content = nested;
+    }
+    Some(content)
 }
 
 /// Returns whether a footnote definition's inline content starts an indented
@@ -11560,6 +11646,53 @@ mod tests {
     }
 
     #[test]
+    fn streamed_footnote_then_ordered_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\n- item\n---\n[^2]:  [^1]:\n  \n1. \n[^2]:";
+        let expected = "- item\n1.";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_chained_empty_footnote_inline_fence_keeps_trailing_line_matches_one_shot_rendering()
+    {
+        let renderer = TerminalRenderer::new();
+        let markdown = "- \n[^2]:  [^1]:   ~~~\n</div>\n \n  : more\n";
+        let expected = "\u{2022} \n\n\u{256d}\u{2500} code\n</div>\n\n: more\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
     fn streamed_footnote_inline_tilde_fence_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let reproducer = "[^1]:~~~\n\n   ~~~\n";
@@ -11581,5 +11714,127 @@ mod tests {
             }
             assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
         }
+    }
+
+    #[test]
+    fn streamed_blockquote_reference_definition_with_lazy_title_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let reproducer =
+            "See [docs][ref].\n\n> [ref]:\n>   https://example.com\n  \"Title\"\n\nAfter\n";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(reproducer)),
+            "See [docs](https://example.com).\n\nAfter"
+        );
+        for markdown in [
+            reproducer,
+            "See [docs][ref].\n\n> [ref]: https://example.com\n> \"Title\"\n\nAfter\n",
+            "See [docs][ref].\n\n>> [ref]:\n>>   https://example.com\n   \"Title\"\n\nAfter\n",
+        ] {
+            let expected = strip_ansi(&renderer.render_markdown(markdown));
+            let mut state = MarkdownStreamState::default();
+            let mut output = String::new();
+            for chunk in markdown.split_inclusive('\n') {
+                if let Some(rendered) = state.push(&renderer, chunk) {
+                    output.push_str(&rendered);
+                }
+            }
+            if let Some(rendered) = state.flush(&renderer) {
+                output.push_str(&rendered);
+            }
+            assert_eq!(strip_ansi(&output), expected, "markdown: {markdown:?}");
+        }
+    }
+
+    #[test]
+    fn streamed_released_html_tilde_fence_before_indented_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  > [z]: /e\n   <div>\n~~~\n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n  \ntext\n    [z]: /g\n\n     > \t```\n    ~~~\n\t```x\n  > [z]: /e\n</pre>\n> \t- x\n  > \t```\n\t- \n   \n\t---\n| a |\n\n```\n1. >\t```\n| a | b |\n[ref]: https://example.com\n\t```\n   ```\n~~~\n";
+        let expected = "   <div>\n~~~~\n1. - x\n\t[z]: /h\n- > y\n\t[x]: /d\n\ntext\n[z](/e): /g\n\n╭─ text\n > \t```\n~~~\n```x\n╰─\n\n│ </pre>\n\n│ • x\n\n│ ╭─ code\n│ ╰─\n\n╭─ text\n- \n\n---\n╰─\n\n| a |\n\n╭─ code\n1. >\t```\n| a | b |\n[ref]: https://example.com\n\t```\n╰─\n\n╭─ code\n╰─";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_reference_definition_before_definition_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n[ref]: https://x\n    \n: def\n\n[ref]";
+        let expected = "a\ndef\n\n[ref](https://x)";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_indented_reference_definition_before_definition_list_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\ntitle: y\n---\n[ref]: /url\n    [z]: /g\n\n  : x\n</pre>\n";
+        let expected = "title: y\n: x\n</pre>";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_quoted_empty_footnote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\n- item\n---\n> [^1]:\n  \n> quote\n";
+        let expected = "- item\n│ quote";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
     }
 }
