@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.303] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown recognizes quoted metadata-block delimiters indented inside list items, matching one-shot rendering (#4079)
+
+## [0.1.302] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown keeps a blockquote open across an unquoted setext-underline-like lazy continuation line, preserving ordered-list numbering and matching one-shot rendering (#4077)
+
+## [0.1.301] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown boundary scanning keeps the carried nested-fence stack so pending lines parse like rendering, preventing un-widened fence openers and matching one-shot rendering (#4075)
+
+## [0.1.300] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown keeps a deferred forward reference buffered across indented paragraph lines so a later quoted reference definition still resolves it, matching one-shot rendering (#4073)
+
+## [0.1.299] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown delays releasing the nested-fence hold past the first paragraph after an HTML block ends, keeping a later-widened opener intact and matching one-shot rendering (#4071)
+
+## [0.1.298] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown keeps a nested fence hold when an HTML block ends on a fence line, matching one-shot rendering (#4069)
+
+## [0.1.297] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown recognizes quoted table headers that lazily continue a blockquote paragraph with wide indentation, keeping a following indented code block in one piece and matching one-shot rendering (#4066)
+
 ## [0.1.296] - 2026-12-25
 
 ### Fixed
