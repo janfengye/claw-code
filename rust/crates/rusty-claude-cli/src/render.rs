@@ -1522,6 +1522,11 @@ impl MarkdownStreamState {
                         && !is_only_blank_thematic_break_fence_quote_or_list_blocks(
                             &self.pending[boundary..],
                         )
+                        // An unfinished trailing paragraph may still receive
+                        // a blank line and a definition in the next chunk, so
+                        // wait for that block to complete before releasing.
+                        && (!tail_has_unfinished_paragraph(&self.pending[boundary..])
+                            || ends_with_blank_line(&self.pending[..boundary]))
                 })
             {
                 // New non-blank content arrived with no definition-like line
@@ -2256,6 +2261,25 @@ fn is_nested_fence_like_line(line: &str) -> bool {
     if quote_depth > 0 && parse_fence_opener_at_from(quote_rest, 0, quote_column).is_some() {
         return true;
     }
+    if let Some((_, _, content)) = list_item_content(line) {
+        let mut nested = content;
+        while let Some((_, _, inner)) = list_item_content(nested) {
+            nested = inner;
+        }
+        if parse_fence_opener(nested).is_some() {
+            return true;
+        }
+    }
+    if let Some((_, _, content)) = definition_item_content(line) {
+        if parse_fence_opener(content).is_some() {
+            return true;
+        }
+    }
+    if let Some(content) = footnote_definition_inline_content(line) {
+        if parse_fence_opener(content).is_some() {
+            return true;
+        }
+    }
     let (indent_bytes, _) = leading_whitespace(line, 0);
     parse_fence_opener(&line[indent_bytes..]).is_some()
 }
@@ -2416,6 +2440,9 @@ fn find_stream_safe_boundary_from_with_fences(
     // the next line at its content indent starts a new block inside the
     // definition container (for example a metadata opener).
     let mut previous_was_empty_definition_marker = false;
+    // Whether the previous line entered with a quoted paragraph already open,
+    // so it was a paragraph continuation rather than a fresh table header.
+    let mut previous_line_quote_paragraph_open_at_start = false;
     let mut offset = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
         let line_end = offset + line.len();
@@ -2427,6 +2454,10 @@ fn find_stream_safe_boundary_from_with_fences(
         };
         // Drop the whole line ending, so a CRLF closing fence still closes.
         let line_without_newline = content.trim_end_matches('\r');
+        let line_quote_paragraph_open_at_start = quote_paragraph_open;
+        let previous_line_was_quoted_paragraph_continuation =
+            previous_line_quote_paragraph_open_at_start;
+        previous_line_quote_paragraph_open_at_start = line_quote_paragraph_open_at_start;
         // A line that opens nothing but empty list items leaves no block
         // behind only when it was actually recognized as a list item; a
         // paragraph continuation that merely looks like one does not.
@@ -2482,7 +2513,17 @@ fn find_stream_safe_boundary_from_with_fences(
             } else if !nested_fence_from_container_continuation
                 && !nested_fence_fence_like_after_end
                 && nested_fence_can_release_hold(line_without_newline)
+                && index
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .is_some_and(|previous| {
+                        let previous = previous.trim_end_matches('\n').trim_end_matches('\r');
+                        is_markdown_blank(previous)
+                    })
             {
+                // Count completed paragraphs rather than paragraph lines: a
+                // multi-line paragraph must not release the hold before a
+                // later fence pair can still widen the earlier opener.
                 nested_fence_release_paragraphs += 1;
                 if nested_fence_release_paragraphs >= 2 {
                     nested_fence_hold_released = true;
@@ -3131,6 +3172,20 @@ fn find_stream_safe_boundary_from_with_fences(
         let mut list_item_quote_block: Option<QuoteBlockState> = None;
         if let Some((marker_indent, content_indent, content)) = list_item {
             previous_was_empty_list_marker = is_empty_list_marker_line(line_without_newline);
+            if inline_footnote_list_item {
+                // A footnote definition line starts a new block, so any open
+                // list whose content indent extends past the line's own indent
+                // ends here (for example `1. - x` followed by `[^1]: - y`).
+                // Its inline list item must not be nested under that stale
+                // list container.
+                let line_indent = leading_whitespace(line_without_newline, 0).1;
+                while list_stack
+                    .last()
+                    .is_some_and(|&(_, content_indent, _)| content_indent > line_indent)
+                {
+                    list_stack.pop();
+                }
+            }
             if !line_in_quote {
                 let (content_quote_depth, content_quote_rest, content_quote_column) =
                     strip_blockquote_markers_with_column(content, usize::MAX);
@@ -3499,9 +3554,21 @@ fn find_stream_safe_boundary_from_with_fences(
                 // paragraph open for lazy continuation.
                 let follows_quoted_list_item = quoted_list_at_line_start
                     .is_some_and(|(depth, _)| depth == metadata_quote_depth);
+                let follows_quoted_reference_definition = index
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .is_some_and(|previous| {
+                        let (previous_quote_depth, previous_rest, previous_column) =
+                            strip_blockquote_markers_with_column(previous, usize::MAX);
+                        previous_quote_depth == metadata_quote_depth
+                            && reference_definition_line_end_at(previous_rest, previous_column)
+                                .is_some()
+                    });
                 ((at_block_start
                     || metadata_quote_depth != previous_quote_depth
-                    || follows_quoted_list_item)
+                    || quote_open_depth > metadata_quote_depth
+                    || follows_quoted_list_item
+                    || follows_quoted_reference_definition)
                     && (rest_indent == 0 || Some(rest_indent) == quoted_list_content_indent))
                     .then(|| metadata_block_opener(&metadata_quote_rest[rest_bytes..]))
                     .flatten()
@@ -3562,9 +3629,17 @@ fn find_stream_safe_boundary_from_with_fences(
                             });
                         let follows_quoted_list_item = quoted_list_at_line_start
                             .is_some_and(|(depth, _)| depth == metadata_quote_depth);
+                        // An ordered list item starting at 1 can interrupt an
+                        // open quoted paragraph (for example `> ===` followed
+                        // by `> 1. ---`), so its metadata delimiter starts a
+                        // new block even though the quote depth is unchanged.
+                        let interrupts_quoted_paragraph = quote_paragraph_open
+                            && metadata_quote_depth == previous_quote_depth
+                            && list_item_interrupts_paragraph(quote_content);
                         if !(at_block_start
                             || metadata_quote_depth != previous_quote_depth
-                            || follows_quoted_list_item)
+                            || follows_quoted_list_item
+                            || interrupts_quoted_paragraph)
                         {
                             return None;
                         }
@@ -3826,6 +3901,7 @@ fn find_stream_safe_boundary_from_with_fences(
                     let (previous_depth, previous_rest) =
                         strip_blockquote_markers(line, usize::MAX);
                     (previous_depth == quote_depth
+                        && !previous_line_was_quoted_paragraph_continuation
                         && delimiter_cells.is_some_and(|cells| {
                             table_header_cell_count(previous_rest) == Some(cells)
                         }))
@@ -4023,7 +4099,14 @@ fn find_stream_safe_boundary_from_with_fences(
             });
         if quote_depth > 0 {
             quote_paragraph_open = quote_line_continues;
-            quote_open_depth = quote_depth;
+            // A line with fewer quote markers can lazily continue the open
+            // paragraph of a deeper nested blockquote, so keep that paragraph
+            // depth until a block at the surviving level closes it.
+            quote_open_depth = if quote_line_continues {
+                quote_open_depth.max(quote_depth)
+            } else {
+                quote_depth
+            };
         } else if at_block_start || is_footnote_definition(line_without_newline) {
             quote_paragraph_open = false;
             quote_open_depth = 0;
@@ -4868,6 +4951,28 @@ fn is_atx_heading_at(line: &str, base_indent: usize) -> bool {
             .chars()
             .next()
             .is_none_or(char::is_whitespace)
+}
+
+/// Returns whether `content` ends with a paragraph that has not yet been
+/// terminated by a blank line or another complete block.
+fn tail_has_unfinished_paragraph(content: &str) -> bool {
+    let mut has_text = false;
+    for line in content.split_inclusive('\n') {
+        let line = line
+            .strip_suffix('\n')
+            .unwrap_or(line)
+            .trim_end_matches('\r');
+        if is_markdown_blank(line)
+            || list_item_content(line).is_some()
+            || definition_item_content(line).is_some()
+            || parse_fence_opener(line).is_some()
+            || is_thematic_break(line)
+        {
+            return false;
+        }
+        has_text = true;
+    }
+    has_text
 }
 
 fn is_only_blank_or_thematic_break(content: &str) -> bool {
@@ -12614,6 +12719,192 @@ mod tests {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n: def\n> [^1]:\n```\ncode\n```\n\nAfter";
         let expected = "a\ndef\n\n\u{2502} \u{256d}\u{2500} code\n\u{2502} \u{2570}\u{2500}\n\ncode\n\n\u{256d}\u{2500} code\n\nAfter\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_metadata_after_quoted_reference_definition_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> [ref]: /url\n> ---\n[ref]: /url\n[^1]:\n<div>\n\n...";
+        let expected = "<div>\n\n...";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_ordered_item_after_quoted_paragraph_metadata_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown =
+            "> ===\n> 1.    ---\n     - nested\n   - item\n  > quote\n2. [ ] task\n   \n---\n";
+        let expected = "\u{2502} ===\n\n\u{2502} 1. \n\n\u{256d}\u{2500} text\n - nested\n\u{2570}\u{2500}\n\n\u{2022} item\n\n\u{2502} quote\n\n2. [ ] task\n\n---";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_forward_reference_before_trailing_paragraph_and_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[ref] text\n \nAfter\n  ~~~\n~~~\nAfter\n\n[ref]: /url\n";
+        let expected =
+            "[ref](/url) text\n\nAfter\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\nAfter";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_html_block_fence_like_content_before_list_fence_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\n- ```\ntext\n```\n```\n~~~\n";
+        let expected = "<div>\n   ~~~~\n> [ref]\n\ntext\n\n\u{2022} \n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_list_paragraph_delimiter_lookalike_table_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "1. >   \n   > - a\tb\n   >|---|\n   >|---|\n  x\n \n\t - > | a |";
+        let expected = "1. \n\u{2502}   \u{2022} a\tb\n\u{2502} |---|\n\u{2502} |---|\n\u{2502} x\n\n  \u{2022} \n\u{2502} | a |";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_repeated_footnote_definition_fence_after_list_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "[^1]:\t\t- \n1. - x\n[^1]:\t\t- \n   ```\n: \n \na b\n";
+        let expected = "\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\n1. \n  \u{2022} x\n\n\u{256d}\u{2500} text\n\t- \n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n: \n\na b\n\u{2570}\u{2500}";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_metadata_after_lazy_deeper_quote_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> > quote\n    ```\n  > \tz\n> ---\n> x\n> > quote\n\n...\n";
+        let expected = "\u{2502} \u{2502} quote\n\u{2502} \u{2502} ```\n\u{2502} \u{2502} z\n\n\u{2502} x\n> quote\n\n\n...";
+        assert_eq!(
+            strip_ansi(&renderer.render_markdown(markdown)),
+            expected,
+            "one-shot: {markdown:?}"
+        );
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_html_block_multiline_paragraph_before_fences_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "<div>\n   ~~~\n> [ref]\n\ntext\ntext\n\ntext\n```\n```\n~~~\n";
+        let expected = "<div>\n   ~~~~\n> [ref]\n\ntext\ntext\n\ntext\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}\n\n\u{256d}\u{2500} code\n\u{2570}\u{2500}";
         assert_eq!(
             strip_ansi(&renderer.render_markdown(markdown)),
             expected,

@@ -5,6 +5,58 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.325] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown counts completed paragraphs before releasing the nested-fence boundary hold, matching one-shot rendering (#4129)
+
+## [0.1.324] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown keeps the open quoted paragraph depth across lazy blockquote continuation lines and recognizes a shallower quoted metadata delimiter as a block start, matching one-shot rendering (#4127)
+
+## [0.1.323] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown closes stale open list containers before an inline footnote list item, matching one-shot rendering (#4125)
+
+## [0.1.322] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown no longer treats a quoted paragraph continuation line as a table header, matching one-shot rendering (#4123)
+
+## [0.1.321] - 2026-12-26
+
+### Added
+
+- Local OpenAI-compatible provider guide documents MartLLM and Ainestra Cloud hosted setups (#4118, #4120)
+
+### Fixed
+
+- Streamed Markdown keeps the nested-fence boundary hold across container fence-like lines after an HTML block, matching one-shot rendering (#4121)
+
+## [0.1.320] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown keeps a forward reference deferred across a trailing unfinished paragraph after a completed fence block, matching one-shot rendering (#4116)
+
+## [0.1.319] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown recognizes a quoted metadata opener carried by a quoted list item that interrupts an open quoted paragraph, matching one-shot rendering (#4114)
+
+## [0.1.318] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown recognizes a quoted metadata opener after a quoted reference definition, matching one-shot rendering (#4112)
+
 ## [0.1.317] - 2026-12-26
 
 ### Added
