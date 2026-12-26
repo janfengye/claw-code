@@ -130,6 +130,25 @@ claw --model "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit" prompt "Reply exactl
 
 mlx-lm serves models under their full Hugging Face repo ID. Use the exact `id` field from `curl $OPENAI_BASE_URL/models` for `--model`. A bare name like `qwen2.5-coder-7b-instruct` will fail model resolution before the request ever reaches the server.
 
+## dory2-metal (Apple Silicon)
+
+[dory2-metal](https://github.com/maralski/dory2-metal) serves one model, NVIDIA's Nemotron-Labs-Dory2.0-4B, on the GPU of a Mac. The download is 8.2 GB, of which 4 GB stay on disk:
+
+```bash
+brew install maralski/tap/dory2-metal
+dory pull
+dory serve
+```
+
+Then route Claw to it:
+
+```bash
+export OPENAI_BASE_URL="http://127.0.0.1:8427/v1"
+claw --model "dory2-4b" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+`OPENAI_API_KEY` can stay unset. The model can run its middle layers one to four times for each token, and the name chooses how often: `dory2-4b` uses four loops, `dory2-4b-k1` one. One loop is faster, but use four for tool workflows.
+
 ## OmniRoute and other remote OpenAI-compatible gateways
 
 [OmniRoute](https://github.com/diegosouzapw/OmniRoute) is a third-party OpenAI-compatible AI gateway that can route requests to multiple providers. To use any remote OpenAI-compatible gateway with Claw, set `OPENAI_BASE_URL` to the gateway's `/v1` endpoint and provide your API key:
@@ -738,6 +757,30 @@ Flatkey ids have no vendor prefix (`deepseek-v4-1-flash-1214`, `glm-5.4`, `kimi-
 Claw asks for up to 64,000 output tokens on these routes. Flatkey checks that the balance covers the full answer before it runs the request and charges the real use afterwards, so a nearly empty account can get a `402` (`insufficient_user_quota`) even for a short prompt.
 
 `GET https://router.flatkey.ai/v1/models` lists the ids your key can use. See the [Flatkey API access guide](https://docs.flatkey.ai/guides/api-access) for keys and account setup.
+
+## DropRouter
+
+[DropRouter](https://droprouter.com) is a prepaid API for models from several labs on one key. It passes each request to a third-party supplier that runs the model. It serves OpenAI Chat Completions at `https://droprouter.com/v1`. The model list, with context lengths and prices in USD per million tokens, is public and needs no key:
+
+```bash
+curl -fsS --max-time 30 https://droprouter.com/v1/models |
+  jq -r '.data[] | select(.type == "chat")
+    | [.id, .context_length, .pricing.input_per_million, .pricing.output_per_million] | @tsv'
+```
+
+For a live, billable prompt, create a key in the [DropRouter dashboard](https://droprouter.com/#api-keys) and pass it to a single Claw invocation:
+
+```bash
+OPENAI_BASE_URL="https://droprouter.com/v1" \
+OPENAI_API_KEY="${DROPROUTER_API_KEY:?Set DROPROUTER_API_KEY first}" \
+  claw --model "local/glm-5.4" prompt "Reply exactly HELLO_WORLD_123"
+```
+
+DropRouter ids have no vendor prefix (`glm-5.4`, `gpt-6.3-astra`, `deepseek-v4.1-flash`). Keep `local/` in front of every one: Claw removes it before sending the request, and the id reaches DropRouter unchanged.
+
+DropRouter checks that the balance covers the longest answer Claw asks for before it runs the request, and charges the real use afterwards. A nearly empty account can get a `402` even for a short prompt.
+
+See the [DropRouter docs](https://droprouter.com/docs) for keys and account setup.
 
 ## Local skills install from disk
 

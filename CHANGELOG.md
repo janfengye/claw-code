@@ -5,6 +5,62 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.317] - 2026-12-26
+
+### Added
+
+- Local OpenAI-compatible provider guide documents DropRouter hosted setup (#4110)
+
+## [0.1.316] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown treats a fence after a quoted empty footnote definition as a lazily quoted fence pulldown-cmark closes immediately, matching one-shot rendering (#4108)
+
+## [0.1.315] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown tracks an indented code block started on a definition item line so a following dedented metadata delimiter is held as a metadata block, matching one-shot rendering (#4106)
+
+## [0.1.314] - 2026-12-26
+
+### Added
+
+- API crate exposes an optional per-request JSON body transform hook for provider clients (#4103)
+
+### Fixed
+
+- Streamed Markdown recognizes a metadata delimiter that opens on a quoted list-item line, matching one-shot rendering (#4104)
+
+## [0.1.313] - 2026-12-26
+
+### Added
+
+- Local OpenAI-compatible provider guide documents dory2-metal on Apple Silicon (#4099)
+
+### Fixed
+
+- Streamed Markdown recognizes a quoted metadata opener inside a list or definition container, matching one-shot rendering (#4100)
+
+## [0.1.312] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown keeps the definition container state for an indented code block after an empty definition item, so a following metadata block matches one-shot rendering (#4097)
+
+## [0.1.311] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown holds a forward reference across intervening footnote definitions instead of releasing it before the definition arrives, matching one-shot rendering (#4095)
+
+## [0.1.310] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown does not split a widened code block after a scanned fence closer paired by normalization, matching one-shot rendering (#4093)
+
 ## [0.1.309] - 2026-12-26
 
 ### Fixed
