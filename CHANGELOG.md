@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.309] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown reopens a metadata block when a delimiter closes one and opens the next, matching one-shot rendering (#4091)
+
+## [0.1.308] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown tracks fenced code blocks that start on a quoted list item line, preserving following indented code and matching one-shot rendering (#4089)
+
+## [0.1.307] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown measures indented code after chained footnote openers, keeping following loose-list definitions intact and matching one-shot rendering (#4087)
+
+## [0.1.306] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown recognizes a metadata block opener following an empty definition item, matching one-shot rendering (#4085)
+
+## [0.1.305] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown keeps the nested-fence hold across indented paragraph lines so a carried opener widened by later inner fences matches one-shot rendering (#4083)
+
+## [0.1.304] - 2026-12-25
+
+### Fixed
+
+- Streamed Markdown recognizes a quoted metadata delimiter following a quoted list item, matching one-shot rendering (#4081)
+
 ## [0.1.303] - 2026-12-25
 
 ### Fixed
