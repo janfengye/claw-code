@@ -5,6 +5,54 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.333] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown tracks inline list items in chained footnote definitions, keeping subsequent `: more` definition items separate and matching one-shot rendering (#4145)
+
+## [0.1.332] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps a blockquote paragraph open across an empty ordered list marker line (lazy continuation) instead of starting a type-7 HTML block, matching one-shot rendering (#4143)
+
+## [0.1.331] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown recognizes a quoted footnote definition with inline metadata content after a quoted reference definition as a block start, matching one-shot rendering (#4141)
+
+## [0.1.330] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps a dedented line that closes a normalized nested-fence opener in the same chunk, so widened openers stay paired with their closer and match one-shot rendering (#4139)
+
+## [0.1.329] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown recognizes a metadata delimiter carried as quoted footnote definition inline content and holds boundaries until a closing delimiter arrives, matching one-shot rendering (#4137)
+
+## [0.1.328] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown recognizes a metadata delimiter carried as footnote definition inline content and holds boundaries until a closing delimiter arrives, matching one-shot rendering (#4135)
+
+## [0.1.327] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown treats a quoted footnote definition whose content is empty or indented code as leaving no paragraph open, matching one-shot rendering (#4133)
+
+## [0.1.326] - 2026-12-26
+
+### Fixed
+
+- Streamed Markdown keeps deferred forward references across unfinished trailing blocks (paragraphs or list items not yet closed by a blank line), matching one-shot rendering (#4131)
+
 ## [0.1.325] - 2026-12-26
 
 ### Fixed
