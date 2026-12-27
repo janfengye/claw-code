@@ -5,6 +5,65 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.342] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps a definition list open for a sibling definition item that dedents out of a nested container fence, matching one-shot rendering (#4165)
+
+## [0.1.341] - 2026-12-27
+
+### Documentation
+
+- Fix the dead onomeo provider link in the local OpenAI-compatible provider documentation by pointing at the archived onomeo page (#4163)
+
+## [0.1.340] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps `at_block_start` after a reference definition that lazily continues a quoted empty footnote, so an ordered list item on the next unquoted line starts a new block and matches one-shot rendering (#4161)
+
+## [0.1.339] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown recognizes a quoted footnote inline metadata opener after a quoted paragraph at the same quote depth, keeping the footnote metadata hidden and matching one-shot rendering (#4159)
+
+## [0.1.338] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown treats a fence line whose normalization rewrite pairs it with an already-ended container fence as a fresh opener, keeping chunk splits aligned with one-shot rendering (#4157)
+
+## [0.1.337] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown starts a new paragraph level when a blockquote line adds quote markers, so indented continuations in nested quotes keep their code block boundaries and match one-shot rendering (#4155)
+
+### Documentation
+
+- Add Voight OpenAI-compatible provider setup to the local provider documentation (#4154)
+
+## [0.1.336] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown ends a container table when a following line dedents below the enclosing list or definition container, preventing an early chunk boundary in lazy paragraphs (#4152)
+
+## [0.1.335] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown recognizes a reference-definition continuation after a metadata block (for example an indented `[^1]:` line after another reference definition), holding the chunk boundary and matching one-shot rendering (#4149)
+- Update local OpenAI-compatible provider documentation for MartLLM keys using the `mart_` prefix while older `ull_` keys remain valid (#4150)
+
+## [0.1.334] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown detects a quoted empty footnote indented inside a definition item, holding the chunk boundary so the following fence opens a top-level block and matches one-shot rendering (#4147)
+
 ## [0.1.333] - 2026-12-27
 
 ### Fixed
