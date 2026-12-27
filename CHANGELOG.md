@@ -5,6 +5,66 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.352] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown strips chained hidden reference definitions including duplicate labels, so a following `: item` continues the definition list and matches one-shot rendering (#4186)
+
+## [0.1.351] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown applies normalized fence length rewrites to the stream boundary scanner's fence stack, so widened openers are not closed early by shorter raw fence lines and trailing block content stays in the same code block (#4184)
+
+## [0.1.350] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown preserves a pending definition-list term across chained hidden reference definitions, including indented footnote-shaped definition lines, so a following `: item` still renders as a definition item and matches one-shot rendering (#4182)
+
+## [0.1.349] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown treats a setext underline line at a shallower quote depth than an open quoted paragraph as lazy paragraph text, so a following ordered list keeps continuing numbering instead of splitting at a blank line and restarting (#4180)
+
+## [0.1.348] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps a quoted setext underline line (`> ===`) as paragraph text after a quoted hidden reference definition, so the scanner tracks the following blocks and indented code as one-shot rendering does (#4178)
+
+## [0.1.347] - 2026-12-27
+
+### Documentation
+
+- Document HaryAI as an OpenAI-compatible provider, including the `local/` prefix for unprefixed ids and the prepaid `402 insufficient_user_quota` error (#4176)
+
+## [0.1.346] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown treats a fence after chained unquoted empty footnote definitions following a quoted empty footnote (`> [^1]:` then `[^2]:`) as inside the quote, keeping a later fence open and matching one-shot rendering (#4174)
+
+## [0.1.345] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown holds the chunk after a pending metadata block closes until a visible block arrives, keeping one-shot separator spacing after metadata blocks inside list or container content (#4172)
+
+## [0.1.344] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown keeps a pending definition-list term across a hidden reference definition when a blank line follows, so a following `: def` item and its indented fence stay in the definition container and match one-shot rendering (#4170)
+
+## [0.1.343] - 2026-12-27
+
+### Documentation
+
+- Document GMI Cloud as an OpenAI-compatible provider, including the `local/` prefix for vendor-prefixed ids and `plugins.maxOutputTokens` for its 16,384 output-token limit (#4168)
+
 ## [0.1.342] - 2026-12-27
 
 ### Fixed
