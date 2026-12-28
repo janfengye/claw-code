@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.357] - 2026-12-28
+
+### Fixed
+
+- Streamed Markdown tracks a list item's indented code block after collapsed marker padding so a following line at the item's content indent can start a metadata opener and match one-shot rendering (#4196)
+
+## [0.1.356] - 2026-12-28
+
+### Fixed
+
+- Streamed Markdown keeps holding a closed metadata block's hidden reference definition run across continuation lines such as an indented title, so following content renders in the same chunk and matches one-shot rendering (#4194)
+
+## [0.1.355] - 2026-12-28
+
+### Fixed
+
+- Streamed Markdown defers a blank-line boundary inside an open footnote definition before an indented continuation line, keeping the footnote's indented code block intact and matching one-shot rendering (#4192)
+
+## [0.1.354] - 2026-12-28
+
+### Fixed
+
+- Streamed Markdown skips leading blank lines when detecting definition-list continuation after hidden reference definitions, so a definition item following a blank line and reference definition renders correctly (#4190)
+
+## [0.1.353] - 2026-12-27
+
+### Fixed
+
+- Streamed Markdown strips tab-indented quote markers on continuation lines when re-emitting captured reference definitions, so quoted definitions with a tab continuation stay hidden across chunks and match one-shot rendering (#4188)
+
 ## [0.1.352] - 2026-12-27
 
 ### Fixed

@@ -1301,7 +1301,12 @@ fn strip_reference_definition_blockquote_markers(definition: &str) -> String {
     let mut stripped = String::with_capacity(definition.len());
     for (index, line) in definition.split_inclusive('\n').enumerate() {
         if index > 0 {
-            let (depth, rest) = strip_blockquote_markers(line, usize::MAX);
+            // The definition span comes from inside an original blockquote,
+            // so its continuation lines continue that open quote; a leading
+            // tab that crosses the three-column boundary still introduces a
+            // `>` marker there.
+            let (depth, rest, _) =
+                strip_blockquote_markers_with_column_and_open_depth(line, usize::MAX, 1);
             if depth > 0 {
                 stripped.push_str(rest);
                 continue;
@@ -1337,6 +1342,18 @@ fn starts_with_reference_definition_block(markdown: &str) -> bool {
 fn strip_leading_reference_definitions(markdown: &str) -> &str {
     let mut rest = markdown;
     loop {
+        let blank_len = rest
+            .split_inclusive('\n')
+            .take_while(|line| {
+                let content = line
+                    .strip_suffix('\n')
+                    .unwrap_or(line)
+                    .trim_end_matches('\r');
+                line.ends_with('\n') && is_markdown_blank(content)
+            })
+            .map(str::len)
+            .sum::<usize>();
+        rest = &rest[blank_len..];
         let mut end = 0usize;
         let mut definition_len = 0usize;
         for line in rest.split_inclusive('\n') {
@@ -2415,6 +2432,11 @@ fn find_stream_safe_boundary_from_with_fences(
     // keep the following block in the same chunk instead of inserting a
     // blank-line separator between them.
     let mut hold_after_metadata = false;
+    // Start offset of the hidden run of reference definitions that follows a
+    // closed metadata block. A definition's continuation line (for example a
+    // multi-line title) is only recognized relative to the whole run, so
+    // keep the run start to test the accumulated hidden prefix.
+    let mut metadata_definition_start: Option<usize> = None;
     // A quoted paragraph can be continued by unquoted lazy lines. A list
     // marker on such a line ends the blockquote instead, even when an ordered
     // list starting above 1 could not interrupt a top-level paragraph.
@@ -2573,6 +2595,7 @@ fn find_stream_safe_boundary_from_with_fences(
             .retain(|&(marker, _)| !is_metadata_block_closing(line_without_newline, marker));
         if closed_pending_metadata_block {
             hold_after_metadata = true;
+            metadata_definition_start = None;
             closed_pending_metadata_block = false;
         }
         if closes_pending_metadata_opener && pending_metadata_openers.is_empty() {
@@ -2674,6 +2697,7 @@ fn find_stream_safe_boundary_from_with_fences(
             if is_metadata_block_closing(line_without_newline, marker) {
                 metadata_open = None;
                 hold_after_metadata = true;
+                metadata_definition_start = None;
                 at_block_start = true;
             }
             paragraph_term_indent = None;
@@ -2684,6 +2708,7 @@ fn find_stream_safe_boundary_from_with_fences(
             if is_markdown_blank(line_without_newline) {
                 at_block_start = true;
                 footnote_open = false;
+                metadata_definition_start = None;
                 continue;
             }
             // Reference definitions are hidden and do not add a separator
@@ -2703,11 +2728,27 @@ fn find_stream_safe_boundary_from_with_fences(
                             following_reference_definition_line_end(&markdown[line_start..])
                         })?
                     });
+            let continues_definition_run = reference_definition_end.is_none()
+                && was_after_reference_definition
+                && metadata_definition_start
+                    .is_some_and(|start| is_reference_definition_chunk(&markdown[start..line_end]));
             if let Some(consumed) = reference_definition_end {
+                if metadata_definition_start.is_none() {
+                    metadata_definition_start = Some(line_start);
+                }
                 reference_definition_until = line_start + consumed;
                 // A reference definition acts as paragraph content for lazy
                 // continuations; a following type-7 HTML block or list marker
                 // must see the state a normal definition produces.
+                at_block_start = false;
+                after_reference_definition = true;
+                continue;
+            }
+            if continues_definition_run {
+                // A continuation line (such as an indented title) of the
+                // hidden definition run is part of the preceding definitions,
+                // so keep holding the chunk until visible content arrives.
+                reference_definition_until = line_end;
                 at_block_start = false;
                 after_reference_definition = true;
                 continue;
@@ -2734,6 +2775,7 @@ fn find_stream_safe_boundary_from_with_fences(
                 continue;
             }
             hold_after_metadata = false;
+            metadata_definition_start = None;
         }
         let rewrite_fence = |mut fence: FenceMarker, line_index: usize| -> FenceMarker {
             if let Some(rewrite) = nested_fence_scan
@@ -3053,6 +3095,7 @@ fn find_stream_safe_boundary_from_with_fences(
             // inside that code block, while any other block makes the blank
             // line a safe boundary.
             let defer_blank_before_indented_code = (open_quote_before_blank
+                || footnote_open
                 || (nested_fence_open && !nested_fence_blocks))
                 && lines[index + 1..]
                     .iter()
@@ -3450,6 +3493,23 @@ fn find_stream_safe_boundary_from_with_fences(
                 }
                 nested_content = nested_rest;
                 nested_base_indent = nested_content_indent;
+            }
+            // List-item padding beyond four columns collapses to one column
+            // of padding, leaving an indented code block as the item's
+            // content (the same rule as definition items). Track that code
+            // block so the following line at the item's content indent ends
+            // it and starts a new block (such as a metadata delimiter).
+            let mut item_content = content;
+            while let Some((_, _, nested)) = list_item_content(item_content) {
+                item_content = nested;
+            }
+            if !item_content.trim().is_empty() && leading_whitespace(item_content, 0).1 > 0 {
+                in_indented_code = true;
+                at_block_start = false;
+                quote_open_depth = 0;
+                quote_paragraph_open = false;
+                quote_block = None;
+                quote_list_content_indent = None;
             }
             if !boundaries_blocked {
                 deferred_boundary = None;
@@ -13716,6 +13776,97 @@ mod tests {
     fn streamed_duplicate_reference_definition_keeps_definition_item_matches_one_shot_rendering() {
         let renderer = TerminalRenderer::new();
         let markdown = "a\n\n[ref]: https://x\n[ref]: https://x\n    \n: def\n\n[ref]";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_quoted_reference_definition_tab_continuation_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = ">      - x\n    <div>\n- item\n> [ref]:\n\t> y\n\nAfter\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_definition_item_after_blank_line_and_reference_definition_matches_one_shot_rendering(
+    ) {
+        let renderer = TerminalRenderer::new();
+        let markdown = "a\n\n    \n[ref]: https://x\n    \n: def\n    \n[ref]";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_footnote_indented_code_blank_line_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "> quote\n[^1]:  > ```\n    cont\n\n    more\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_metadata_block_definitions_with_continuation_title_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "---\ntitle: y\n  : x\n---\n[ref]: /url\n    [z]: /g\n  \"Title\"\n\n  : x\n<div>\n</pre>\n";
+        let expected = strip_ansi(&renderer.render_markdown(markdown));
+        let mut state = MarkdownStreamState::default();
+        let mut output = String::new();
+        for chunk in markdown.split_inclusive('\n') {
+            if let Some(rendered) = state.push(&renderer, chunk) {
+                output.push_str(&rendered);
+            }
+        }
+        if let Some(rendered) = state.flush(&renderer) {
+            output.push_str(&rendered);
+        }
+        assert_eq!(strip_ansi(&output), expected, "streamed: {markdown:?}");
+    }
+
+    #[test]
+    fn streamed_list_item_indented_code_then_metadata_opener_matches_one_shot_rendering() {
+        let renderer = TerminalRenderer::new();
+        let markdown = "  - \t    code\n\t---\ntext\n\n---\n";
         let expected = strip_ansi(&renderer.render_markdown(markdown));
         let mut state = MarkdownStreamState::default();
         let mut output = String::new();
