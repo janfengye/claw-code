@@ -5,6 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.368] - 2026-12-30
+
+### Fixed
+
+- Streamed Markdown rechecks indented code after a list closes inside a definition container, matching one-shot rendering (#4243)
+
+## [0.1.367] - 2026-12-30
+
+### Fixed
+
+- Streamed Markdown skips a table delimiter row as a list item in the stream scan, matching one-shot rendering (#4240)
+
+## [0.1.366] - 2026-12-30
+
+### Added
+
+- Documented gajae-way and @layofflabs links in README/PHILOSOPHY/SUPPORT docs (#4237)
+
+### Fixed
+
+- Streamed Markdown keeps a loose definition-list title continuation loose after a code block, matching one-shot rendering (#4234)
+- Streamed Markdown recognizes reference definitions after empty definition markers, matching one-shot rendering (#4236)
+
+## [0.1.365] - 2026-12-30
+
+### Added
+
+- Document how to route Nodecode Cyber v1 through Chat Completions with the `local/` model prefix (#4226)
+
+### Fixed
+
+- Streamed Markdown keeps a container metadata opener across an HTML block, matching one-shot rendering (#4227)
+- Streamed Markdown keeps a fence open after a lazy empty ordered item, matching one-shot rendering (#4229)
+- Streamed Markdown keeps an HTML-block fence-like opener hold across a list fence, matching one-shot rendering (#4230)
+- Streamed Markdown starts a container's indented code at block start before metadata, matching one-shot rendering (#4231)
+- Streamed Markdown strips the list container indent in streamed reference definitions, matching one-shot rendering (#4232)
+- Streamed Markdown requires term context for definition markers in the fence scan, matching one-shot rendering (#4233)
+
 ## [0.1.364] - 2026-12-30
 
 ### Fixed
