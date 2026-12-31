@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.376] - 2026-12-31
+
+### Fixed
+
+- Streamed Markdown keeps a footnote metadata block across a streamed blank line, matching one-shot rendering (#4272)
+
+## [0.1.375] - 2026-12-31
+
+### Fixed
+
+- Streamed Markdown keeps an open list across a nested quoted lazy continuation, matching one-shot rendering (#4269)
+
+## [0.1.374] - 2026-12-31
+
+### Fixed
+
+- Streamed Markdown keeps a quoted list open across a lazy footnote chain, matching one-shot rendering (#4265)
+
+## [0.1.373] - 2026-12-31
+
+### Fixed
+
+- Streamed Markdown recognizes a container-relative footnote definition opener, matching one-shot rendering (#4261)
+- Streamed Markdown keeps a lazy quoted footnote chain inside the definition container, matching one-shot rendering (#4260)
+
 ## [0.1.372] - 2026-12-31
 
 ### Fixed
