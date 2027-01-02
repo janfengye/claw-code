@@ -5,6 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.395] - 2027-01-02
+
+### Fixed
+
+- Streamed Markdown treats a quoted lazy-footnote HTML tag as inline after a hidden reference definition, matching one-shot rendering (#4330)
+
+## [0.1.394] - 2027-01-02
+
+### Fixed
+
+- Streamed Markdown scopes a lazy quoted footnote HTML block to its closed container, matching one-shot rendering (#4328)
+
+### Changed
+
+- Docs: add AI API (aiapi.network) to the OpenAI-compatible providers guide (#4327)
+
+## [0.1.393] - 2027-01-01
+
+### Fixed
+
+- Streamed Markdown keeps a lazy quoted footnote paragraph open across inline HTML, matching one-shot rendering (#4324)
+
+## [0.1.392] - 2027-01-01
+
+### Fixed
+
+- Streamed Markdown keeps a footnote metadata closer from reopening a metadata block, matching one-shot rendering (#4320)
+- Streamed Markdown keeps a definition item across a lazy quoted footnote fence, matching one-shot rendering (#4321)
+- Streamed Markdown recognizes footnote indented code in list item content, matching one-shot rendering (#4322)
+
+## [0.1.391] - 2027-01-01
+
+### Fixed
+
+- Streamed Markdown ends a definition list before a dedented paragraph following a lazy quoted footnote fence, matching one-shot rendering (#4318)
+
+### Changed
+
+- Update LICENSE copyright year to 2026-2027 (#4317)
+
 ## [0.1.390] - 2027-01-01
 
 ### Fixed
